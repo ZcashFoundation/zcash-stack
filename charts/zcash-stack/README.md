@@ -554,8 +554,8 @@ seeder values, override settings in the file.
 
 A custom Testnet zone, such as a zone for a [private test network](#private-zebra-test-network),
 can only come from the file. It needs Zeeder 1.9.0 or later, such as the
-`zfnd/zeeder:1.9.0` image below. The chart's default image is older and rejects
-the custom Testnet fields. To serve one:
+`zfnd/zeeder:1.9.0` image. The chart's default image is older and rejects the
+custom Testnet fields. To serve one:
 
 - Set `dnsSeeder.zones.testnet.enabled: false`. Zeeder refuses to start when the
   zone's domain or nameservers come from the environment and its
@@ -564,42 +564,23 @@ the custom Testnet fields. To serve one:
   `nameserver`, the network's peers in `initial_testnet_peers`, and a
   `[zones.testnet.testnet_parameters]` table. Copy the parameters from
   `zebra.extraConfig`, and list each peer on port 18233.
+- Set `dnsSeeder.service.type: ClusterIP` when the network's peers have private
+  addresses. Zeeder serves private addresses for a custom Testnet, and the
+  default LoadBalancer Service answers anyone who reaches its external address,
+  whether or not the zone's domain is delegated.
 
-For example, for the three-node private example:
+The [seeder example](examples/dns-seeder-private-testnet.yaml) serves a zone for
+the [three-node private example](#private-zebra-test-network) on a ClusterIP
+Service. Zeeder resolves its peers only when it starts, so add it to the release
+after the Zebra pods are running:
 
-```yaml
-dnsSeeder:
-  enabled: true
-  image:
-    repository: zfnd/zeeder
-    tag: "1.9.0"
-    hash: 0f37c0c3cf1fb75b9a11e6246cc342c107c4c3d9434e8b3e3eb71f8ade3e5bb5
-  zones:
-    mainnet:
-      enabled: false
-    testnet:
-      enabled: false
-  config: |
-    [zones.testnet]
-    domain = "seed.example.com"
-    nameserver = "ns.example.com"
-    initial_testnet_peers = [
-        "zebra-0.zebra-service.zcash-private.svc.cluster.local:18233",
-        "zebra-1.zebra-service.zcash-private.svc.cluster.local:18233",
-        "zebra-2.zebra-service.zcash-private.svc.cluster.local:18233",
-    ]
-
-    [zones.testnet.testnet_parameters]
-    network_name = "PrivateTestnet"
-    network_magic = [90, 70, 84, 49]
-    slow_start_interval = 0
-    disable_pow = true
-
-    [zones.testnet.testnet_parameters.activation_heights]
-    NU6 = 1
+```bash
+helm upgrade zcash-stack charts/zcash-stack --namespace zcash-private \
+  -f charts/zcash-stack/examples/zebra-private-testnet.yaml \
+  -f charts/zcash-stack/examples/dns-seeder-private-testnet.yaml
 ```
 
-Zeeder serves private addresses for a custom Testnet. Its
+Zeeder's
 [operations guide](https://github.com/ZcashFoundation/zeeder/blob/main/docs/operations.md#custom-testnet)
 lists the zone rules. It also describes the risk of a custom Testnet domain
 that is publicly delegated, which would publish those private addresses.
