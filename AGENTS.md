@@ -88,6 +88,11 @@ Standing rules for coding agents in this repository. Each rule states the reason
 
 - `/ready` requires servable peers in each zone. The seeder smoke scenario disables that probe and checks `/health` directly. The DNS checks use SOA and NS records and out-of-zone refusal, which work with an empty peer cache.
 - The seeder fixture's zone, TTL, and nameserver are set in `e2e/scenarios/seeder/values.yaml`. Its queries are in `e2e/step.sh`, and its expected wire responses are in `e2e/scenarios/seeder/chainsaw-test.yaml`. Update both test locations if you change the fixture.
+- `dnsSeeder.config` reaches Zeeder through `--config`, not `ZEEDER_CONFIG`, because the default `zfnd/dnsseeder:v1.8.0` image ignores that variable and starts without the file.
+- `private-network` gives Zeeder a config file. Its `testnet_parameters` copy `zebra.extraConfig` in `charts/zcash-stack/examples/zebra-private-testnet.yaml`, its `initial_testnet_peers` copy `zebra.initialPeers` in `e2e/networks/private.yaml`, and `seeder_peers` in `e2e/step.sh` repeats its zone and TTL. Change these copies together.
+- Zeeder resolves its initial peers once at startup, retries a refused peer after about two minutes, and never learns a peer whose name did not resolve at startup. The scenario therefore installs the seeder with `replicas: 0` and scales it up after the Zebra pods listen.
+- Once a custom Testnet has mined past its upgrade height, Zeeder and Zebra must use the same protocol version, or their handshakes fail. Bump the scenario's Zeeder image whenever the chart's Zebra image changes its protocol version.
+- A custom zone takes its parameters, domain, and nameservers from the file alone, and Zeeder refuses to start if `dnsSeeder.zones` also enables that zone. Keep it disabled there.
 
 **lightwalletd**
 

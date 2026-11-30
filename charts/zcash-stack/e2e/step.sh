@@ -332,11 +332,34 @@ seeder_dns() {
   seeder_dig "${transport[@]}" outside.example.com. SOA
 }
 
+seeder_ready() {
+  seeder_client curl -sS -m 5 "http://dns-seeder-0.dns-seeder-headless.$NAMESPACE.svc:8080/ready"
+}
+
+# Zeeder answers in random order, so compare sorted records with the pods' addresses.
+seeder_peers() {
+  local transport=(+notcp +ignore) expected answer
+  [[ "$1" != tcp ]] || transport=(+tcp)
+  expected="$(kubectl -n "$NAMESPACE" --request-timeout=10s get pods -l app=zebra -o json | jq -er '
+    [.items[].status.podIP | strings] | sort
+    | if length == 3 then "NOERROR aa", (.[] | "seed.example.com. 300 IN A \(.)")
+      else error("expected three Zebra pod addresses, got \(.)") end')" || return
+  answer="$(seeder_dig "${transport[@]}" seed.example.com. A |
+    { IFS= read -r status; printf '%s\n' "$status"; LC_ALL=C sort; })" || return
+  if [[ "$answer" != "$expected" ]]; then
+    printf 'Zeeder answered:\n%s\nExpected the Zebra pod addresses:\n%s\n' "$answer" "$expected" >&2
+    return 1
+  fi
+  printf '%s\n' "$answer"
+}
+
 case "${1:-}" in
   install) install gateway ;;
   install-direct) install direct ;;
   seeder-health) retry 180 seeder_health ;;
   seeder-dns) seeder_dns "$2" ;;
+  seeder-ready) seeder_ready ;;
+  seeder-peers) retry 180 seeder_peers "$2" ;;
   uninstall)
     # Chainsaw skips its own deletion but still calls explicit cleanup scripts.
     if [[ "${E2E_KEEP:-false}" != true ]]; then

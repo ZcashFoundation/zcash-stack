@@ -693,7 +693,10 @@ command-line order. If you interrupt an existing-context run, copy the printed
   Chainsaw checks that each node reports both siblings as peers, that all three share genesis
   and the mined tip, and agree on a new block after one node is replaced. The
   replacement keeps the same volume claim and loads the previous tip from disk.
-  This scenario skips Gateway and lightwalletd.
+  The scenario then starts Zeeder 1.9.0 with the network's parameters in a
+  [config file](#dns-seeder-config-file). It checks that Zeeder reports three
+  servable peers, and that its A answers over UDP and TCP list exactly the three
+  Zebra pod addresses. This scenario skips Gateway and lightwalletd.
 - **Seeder** checks Zeeder's `/health` endpoint and a ClusterIP Service from a
   client pod. It checks authoritative SOA and NS records and an out-of-zone
   `REFUSED` response over both UDP and TCP. The scenario disables the
