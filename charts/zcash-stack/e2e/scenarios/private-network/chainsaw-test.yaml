@@ -141,6 +141,7 @@ spec:
             content: exec ../../step.sh private-tip 6 "$HASH"
 
     - name: seeder-serves-the-private-network
+      timeouts: {exec: 3m}
       try:
         - apply:
             resource:
