@@ -539,6 +539,12 @@ no re-sync:
 kubectl delete pod zebra-0
 ```
 
+### DNS seeder Service
+
+Set `dnsSeeder.service.type: ClusterIP` to expose the DNS seeder within the
+cluster. The Service omits `externalTrafficPolicy` in this mode. By default,
+the Service is a LoadBalancer with both UDP and TCP on port 53.
+
 ## Chart tests
 
 Run these commands from the repository root. Install [mise](https://mise.jdx.dev/),

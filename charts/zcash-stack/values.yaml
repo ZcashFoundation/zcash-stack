@@ -797,9 +797,9 @@ dnsSeeder:
     singleMixedService: true
     # Reserve a static IP on GKE; leave "" on k3s (klipper assigns the node IP).
     loadBalancerIP: ""
-    # NOTE: must be Cluster. Local breaks the external UDP path through the GKE
-    # target-pool LB (TCP works, UDP gets no reply -> non-Cloudflare resolvers
-    # SERVFAIL). Tradeoff: client IP is SNATed so zeeder rate-limits per node IP.
+    # Omitted for ClusterIP Services. Use Cluster on the GKE target-pool LB.
+    # Local breaks external UDP on that LB. Cluster SNATs the client IP, so
+    # Zeeder rate-limits per node IP.
     externalTrafficPolicy: Cluster
     # GKE mixed TCP+UDP: cloud.google.com/l4-rbs: "enabled"
     annotations: {}

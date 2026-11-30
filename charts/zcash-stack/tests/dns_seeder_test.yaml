@@ -1,0 +1,23 @@
+suite: DNS seeder Services
+templates:
+  - dns-seeder-service.yaml
+set:
+  dnsSeeder.enabled: true
+tests:
+  - it: omits the external traffic policy on a mixed ClusterIP Service
+    set:
+      dnsSeeder.service.type: ClusterIP
+    asserts:
+      - notExists:
+          path: spec.externalTrafficPolicy
+  - it: omits the external traffic policy on split ClusterIP Services
+    set:
+      dnsSeeder.service.type: ClusterIP
+      dnsSeeder.service.singleMixedService: false
+    asserts:
+      - notExists:
+          path: spec.externalTrafficPolicy
+        documentIndex: 0
+      - notExists:
+          path: spec.externalTrafficPolicy
+        documentIndex: 1
