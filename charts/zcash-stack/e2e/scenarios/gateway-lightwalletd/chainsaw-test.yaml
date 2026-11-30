@@ -1,0 +1,191 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: gateway-lightwalletd
+spec:
+  catch:
+    - script:
+        content: exec ../../step.sh gateway
+  steps:
+    - name: workloads-ready
+      try:
+        - script:
+            timeout: 1m
+            content: exec ../../step.sh install
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: zebra-0}
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: lightwalletd-0}
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+      cleanup:
+        - script:
+            timeout: 3m
+            content: exec ../../step.sh uninstall
+
+    - name: gateway-programmed-and-route-attached
+      timeouts: {assert: 3m}
+      try:
+        - script:
+            content: exec ../../step.sh edge
+            outputs:
+              - name: edge
+                value: (json_parse($stdout))
+        - assert:
+            resource:
+              apiVersion: gateway.networking.k8s.io/v1
+              kind: GRPCRoute
+              metadata: {name: e2e-lightwalletd-grpc}
+              status:
+                (parents[?parentRef.name == $edge.name && parentRef.namespace == $edge.namespace && parentRef.sectionName == $edge.sectionName].conditions[] | [?type == 'Accepted']):
+                  - status: "True"
+                (parents[?parentRef.name == $edge.name && parentRef.namespace == $edge.namespace && parentRef.sectionName == $edge.sectionName].conditions[] | [?type == 'ResolvedRefs']):
+                  - status: "True"
+        - assert:
+            resource:
+              apiVersion: gateway.networking.k8s.io/v1
+              kind: Gateway
+              metadata:
+                name: ($edge.name)
+                namespace: ($edge.namespace)
+              status:
+                (listeners[?name == $edge.sectionName].conditions[] | [?type == 'Programmed']):
+                  - status: "True"
+        - assert:
+            resource:
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                namespace: envoy-gateway-system
+                labels:
+                  gateway.envoyproxy.io/owning-gateway-name: ($edge.name)
+                  gateway.envoyproxy.io/owning-gateway-namespace: ($edge.namespace)
+              status:
+                (conditions[?type == 'Available']):
+                  - status: "True"
+
+    - name: tls-reports-zebra-backend
+      try:
+        - script:
+            timeout: 3m
+            content: exec ../../step.sh info
+            check:
+              ($error): null
+              (starts_with(json_parse($stdout).zcashdSubversion, '/Zebra:')): true
+              (length(json_parse($stdout).chainName) > `0`): true
+
+    - name: unknown-hostname-rejected
+      try:
+        - script:
+            timeout: 45s
+            content: exec ../../step.sh unknown-host
+            check:
+              ($error != null): true
+              # Envoy maps a no-route local reply to gRPC Unimplemented with an empty message.
+              "(contains($stderr, 'Code: Unimplemented') && ends_with(trim_space($stderr), 'Message:'))": true
+
+    # Keep the height and hash bindings in one step. Chainsaw scopes outputs to
+    # the step that produced them.
+    - name: chain-survives-zebra-restart
+      try:
+        - description: Record the lightwalletd pod identity.
+          script:
+            content: kubectl -n "$NAMESPACE" get pod lightwalletd-0 -o jsonpath='{.metadata.uid}'
+            outputs:
+              - name: lightwalletdUid
+                value: (trim_space($stdout))
+        - description: Advance the chain and record the blocks to read.
+          script:
+            timeout: 21m
+            content: exec ../../step.sh advance 5 0
+            outputs:
+              - name: blocks
+                value: (json_parse($stdout))
+        - description: lightwalletd follows Zebra through the Gateway.
+          script:
+            timeout: 4m
+            env: [{name: END, value: "(to_string($blocks.end))"}]
+            content: exec ../../step.sh latest "$END"
+        - description: The streamed range contains every height in order.
+          script:
+            timeout: 4m
+            env:
+              - {name: START, value: "(to_string($blocks.start))"}
+              - {name: END, value: "(to_string($blocks.end))"}
+            content: exec ../../step.sh range "$START" "$END"
+            check:
+              ($error): null
+              (json_parse($stdout) == $blocks.heights): true
+        - description: Record the Zebra pod identity before deletion.
+          script:
+            content: kubectl -n "$NAMESPACE" get pod zebra-0 -o jsonpath='{.metadata.uid}'
+            outputs:
+              - name: zebraUid
+                value: (trim_space($stdout))
+        - description: Zebra has persisted the recorded Regtest block.
+          script:
+            timeout: 90s
+            env: [{name: HASH, value: ($blocks.hash)}]
+            content: exec ../../step.sh persisted "$HASH"
+        - description: Delete Zebra and let its StatefulSet replace it.
+          script:
+            content: kubectl -n "$NAMESPACE" delete pod zebra-0 --wait=false
+        - description: The replacement Zebra pod is ready.
+          assert:
+            timeout: 5m
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: zebra-0
+                (uid != $zebraUid): true
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+        - description: The restarted Zebra has the same block at the recorded height.
+          script:
+            env: [{name: END, value: "(to_string($blocks.end))"}]
+            content: exec ../../step.sh rpc getblockhash "[$END]"
+            check:
+              ($error): null
+              (json_parse($stdout).result == $blocks.hash): true
+        - description: Advance the chain again after the restart.
+          script:
+            timeout: 21m
+            env: [{name: END, value: "(to_string($blocks.end))"}]
+            content: exec ../../step.sh advance 1 "$END"
+            outputs:
+              - name: next
+                value: (json_parse($stdout))
+        - description: lightwalletd serves the new block through the Gateway.
+          script:
+            timeout: 4m
+            env: [{name: END, value: "(to_string($next.end))"}]
+            content: exec ../../step.sh latest "$END"
+        - description: lightwalletd independently indexes blocks on disk.
+          script:
+            timeout: 3m
+            env: [{name: END, value: "(to_string($next.end))"}]
+            content: exec ../../step.sh cache "$END"
+        - description: The same lightwalletd pod is still running without a restart.
+          assert:
+            timeout: 3m
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: lightwalletd-0
+                uid: ($lightwalletdUid)
+              status:
+                (containerStatuses[?name == 'lightwalletd']):
+                  - restartCount: 0

@@ -1,0 +1,67 @@
+name: Chart tests
+
+on:
+  pull_request:
+    paths:
+      - charts/zcash-stack/**
+      - .github/workflows/chart-e2e.yaml
+      - mise.toml
+  workflow_dispatch:
+    inputs:
+      network:
+        description: Network for the end-to-end suite
+        type: choice
+        options:
+          - regtest
+          - testnet
+        default: regtest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chart-e2e-${{ github.ref }}-${{ inputs.network || 'regtest' }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    name: Helm chart unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up pinned tools
+        uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
+        with:
+          cache: false
+      - name: Run the unit suites
+        run: mise run unit
+
+  e2e:
+    name: Chainsaw (${{ inputs.network || 'regtest' }})
+    if: inputs.network != 'testnet' || github.repository_owner == 'ZcashFoundation'
+    runs-on: ${{ inputs.network == 'testnet' && 'ubuntu-latest-xl' || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.network == 'testnet' && 120 || 20 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up pinned tools
+        uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
+        with:
+          cache: false
+      - name: Run the end-to-end suite
+        env:
+          NETWORK: ${{ inputs.network || 'regtest' }}
+        run: mise run e2e -- --network "$NETWORK"
+      - name: Upload the JUnit report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: chainsaw-${{ inputs.network || 'regtest' }}
+          path: charts/zcash-stack/e2e/reports/*.xml
+          if-no-files-found: ignore

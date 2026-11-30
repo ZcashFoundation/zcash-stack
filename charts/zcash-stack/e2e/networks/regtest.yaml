@@ -1,0 +1,17 @@
+zebra:
+  # The chart uses Testnet ports for Regtest.
+  testnet: true
+  additionalEnv:
+    ZEBRA_NETWORK__NETWORK: Regtest
+    ZEBRA_MINING__MINER_ADDRESS: t27eWDgjFYJGVXmzrXeVjnb5J3uXDM9xH9v
+    ZEBRA_HEALTH__MIN_CONNECTED_PEERS: "0"
+  probes:
+    readiness:
+      enforceOnTestnet: false
+  volumes:
+    data:
+      size: 1Gi
+lightwalletd:
+  volumes:
+    data:
+      size: 1Gi

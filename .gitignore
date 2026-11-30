@@ -4,3 +4,5 @@ docker/data/zcashd-cache/*
 .DS_Store
 *.swp
 /deploy/
+/charts/zcash-stack/e2e/.run.*/
+/charts/zcash-stack/e2e/reports/

@@ -1,0 +1,16 @@
+[tools]
+helm = "3.19.4"
+kind = "0.33.0"
+kubectl = "1.37.3"
+grpcurl = "1.9.4"
+jq = "1.8.1"
+"github:kyverno/chainsaw" = "0.2.15"
+"github:helm-unittest/helm-unittest" = "1.3.0"
+
+[tasks.unit]
+description = "Run the Helm chart unit suites"
+run = "untt charts/zcash-stack"
+
+[tasks.e2e]
+description = "Run the zcash-stack Chainsaw scenarios"
+run = "charts/zcash-stack/e2e/run.sh"
