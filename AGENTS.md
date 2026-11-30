@@ -140,6 +140,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 
 ```bash
 mise trust && mise install
+mise run lint                          # ShellCheck on the e2e scripts
 mise run unit                          # helm-unittest suites, offline
 mise run e2e                           # Gateway scenario, Regtest, fresh kind cluster
 mise run e2e -- gateway-lightwalletd   # one scenario
@@ -155,7 +156,7 @@ mise exec -- helm lint charts/zcash-stack
 - After an interrupted `--context` run, delete only the namespaces with the printed `zcash-stack-e2e/run=<id>` label. Never sweep `chainsaw-*` namespaces or `e2e` releases on a shared cluster, because other runs use the same names.
 - Report evidence as the command, the revision, and the result. Name the tier that ran. A kind pass does not prove Autopilot admission, cloud storage, load balancers, or DNS.
 - For an additive value, render the defaults before and after with `helm template` and confirm the output is byte-identical.
-- Run ShellCheck on any changed script. It is not in `mise.toml` or CI yet, so add it to `mise.toml` with a lint task when you next change CI.
+- Run `mise run lint` after changing `run.sh` or `step.sh`. It runs the pinned ShellCheck, and chart PRs run it too. Add a new script to that task.
 - Never commit `e2e/reports/` or `e2e/.run.*`. They are per-run output and are ignored.
 
 ## What a test must prove
