@@ -1,0 +1,31 @@
+# Runs one Job on a clone of an existing VolumeSnapshot, through
+# `run.sh --context NAME --state-job FILE state-job`. FILE sets the inputs under
+# stateJob, as the chart README describes. The source snapshot is only read.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: state-job
+spec:
+  steps:
+    - name: state-job
+      use:
+        template: ../../steps/state-job.yaml
+        with:
+          bindings:
+            - name: name
+              value: state-job
+            - name: snapshot
+              value: ($values.stateJob.snapshot)
+            - name: storageClass
+              value: ($values.stateJob.storageClass)
+            - name: image
+              value: ($values.stateJob.image)
+            # Without args, the image's default command runs.
+            - name: args
+              value: ($values.stateJob.args)
+            - name: env
+              value: ($values.stateJob.env)
+            - name: resources
+              value: ($values.stateJob.resources)
+            - name: deadlineSeconds
+              value: ($values.stateJob.deadlineSeconds)

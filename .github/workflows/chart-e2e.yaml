@@ -75,10 +75,15 @@ jobs:
       - name: Run the seeder scenario
         if: (inputs.network || 'regtest') == 'regtest'
         run: mise run e2e -- seeder
-      - name: Upload the JUnit report
+      - name: Run the snapshot clone scenario
+        if: (inputs.network || 'regtest') == 'regtest'
+        run: mise run e2e -- snapshot-clone
+      - name: Upload the JUnit reports and Job logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: chainsaw-${{ inputs.network || 'regtest' }}
-          path: charts/zcash-stack/e2e/reports/*.xml
+          path: |
+            charts/zcash-stack/e2e/reports/*.xml
+            charts/zcash-stack/e2e/reports/*.log
           if-no-files-found: ignore
