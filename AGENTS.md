@@ -34,7 +34,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 | `charts/zcash-stack/templates/_helpers.tpl`, `_zinder.tpl` | Shared `zcash-stack.*` helpers: `scheduling`, `pdb`, `topologySpread`, `pvcRetention`, `pvcDataSource`, `restoreInitContainer`, `podSecurityContext`, `imagePullSecrets`, and the Zinder helpers. |
 | `charts/zcash-stack/tests/` | helm-unittest suites named `<area>_test.yaml`, with shared fixtures in `tests/values/`. |
 | `charts/zcash-stack/e2e/` | `run.sh` prepares the cluster, `step.sh` holds client actions, `chainsaw.yaml` configures Chainsaw, `scenarios/<name>/` holds `values.yaml` and `chainsaw-test.yaml`, `networks/<name>.yaml` holds network values, and `edge/gateway.yaml` is the kind Gateway. |
-| `charts/zcash-stack/examples/` | Files the chart README uses that ship in the package, such as the private Testnet example and genesis block. |
+| `charts/zcash-stack/examples/` | Files the chart README uses that ship in the package, such as the private Testnet example, its seeder example, and the genesis block. |
 | `examples/` | Deployment values and StorageClasses for users to copy. |
 
 - A new workload gets its own values block, `<workload>-*.yaml` templates, and an entry in `poddisruptionbudget.yaml` that calls `zcash-stack.pdb`. Reuse the helpers above, because a copied block drifts from the others.
@@ -43,6 +43,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - Only `lightwalletd` is enabled by default, and its `init-rpc` waits forever for `rpcService: zebra`. Every values file and test sets `enabled` explicitly for each workload it wants.
 - Zinder ports are defined in `zcash-stack.zinderPorts` and repeated as literals in `gateway-routes.yaml`. Change both together.
 - Put each new scenario under `e2e/scenarios/` and select it by directory name. Default scenarios and startup budgets are set by network in `run.sh`. Add network values in `e2e/networks/`. Define a snapshot source, RPC port, cache path, or block progression only when the network needs one.
+- `zebra-follows-tip` and `lightwalletd-follows-zebra` are read-only. They observe an existing release through `--context NAME --namespace NAME` and have no `values.yaml`. Keep install, cleanup, `apply`, delete, and scale operations out of them, because they run against long-lived releases. Give each of their asserts its own `timeout:`, because the Testnet startup budget is 75 minutes. Mainnet exists only for them and has no network values file.
 
 ## Which primitive to use
 
@@ -75,7 +76,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 
 **Zebra**
 
-- Regtest keeps only localhost initial peers, so Regtest pods cannot peer. A multi-pod private network is a custom Testnet set through `zebra.extraConfig`. The private e2e tier loads `charts/zcash-stack/examples/zebra-private-testnet.yaml` directly. Its overlay in `e2e/networks/private.yaml` sets namespace-relative peer addresses and a smaller claim.
+- Regtest keeps only localhost initial peers, so Regtest pods cannot peer. A multi-pod private network is a custom Testnet set through `zebra.extraConfig`. The private e2e tier loads `charts/zcash-stack/examples/zebra-private-testnet.yaml` and `charts/zcash-stack/examples/dns-seeder-private-testnet.yaml` directly. Its overlay in `e2e/networks/private.yaml` sets namespace-relative peer addresses for both and a smaller claim.
 - Zebra's environment variables cannot set arrays such as `network_magic`. Set `[network.testnet_parameters]` through `zebra.extraConfig`.
 - `extraConfig` is appended with `nindent`. After any change to `zebra-configmap.yaml`, parse the rendered `zebrad.toml` as TOML, because a whitespace slip silently joins two lines.
 - `zebra.initialPeers` replaces Zebra's default DNS seeders. It does not add to them.
@@ -88,10 +89,16 @@ Standing rules for coding agents in this repository. Each rule states the reason
 
 - `/ready` requires servable peers in each zone. The seeder smoke scenario disables that probe and checks `/health` directly. The DNS checks use SOA and NS records and out-of-zone refusal, which work with an empty peer cache.
 - The seeder fixture's zone, TTL, and nameserver are set in `e2e/scenarios/seeder/values.yaml`. Its queries are in `e2e/step.sh`, and its expected wire responses are in `e2e/scenarios/seeder/chainsaw-test.yaml`. Update both test locations if you change the fixture.
+- `dnsSeeder.config` reaches Zeeder through `--config`, not `ZEEDER_CONFIG`, because the default `zfnd/dnsseeder:v1.8.0` image ignores that variable and starts without the file.
+- `charts/zcash-stack/examples/dns-seeder-private-testnet.yaml` gives Zeeder a config file. Its `testnet_parameters` and `initial_testnet_peers` copy `zebra.extraConfig` and `zebra.initialPeers` in `charts/zcash-stack/examples/zebra-private-testnet.yaml`. `e2e/networks/private.yaml` replaces those peers through `ZEEDER__ZONES__TESTNET__INITIAL_TESTNET_PEERS`, and `seeder_peers` in `e2e/step.sh` repeats the zone and Zeeder's default TTL of 600. Change these copies together. Keep the example's Service on ClusterIP, because Zeeder serves a custom Testnet's private addresses and a LoadBalancer answers anyone who reaches it.
+- Zeeder resolves its initial peers once at startup, retries a refused peer after about two minutes, and never learns a peer whose name did not resolve at startup. The scenario therefore installs the seeder with `replicas: 0` and scales it up after the Zebra pods listen.
+- Once a custom Testnet has mined past its upgrade height, Zeeder and Zebra must use the same protocol version, or their handshakes fail. Bump the Zeeder image in `examples/dns-seeder-private-testnet.yaml` whenever the chart's Zebra image changes its protocol version.
+- A custom zone takes its parameters, domain, and nameservers from the file alone, and Zeeder refuses to start if `dnsSeeder.zones` also enables that zone. Keep it disabled there.
 
 **lightwalletd**
 
-- Its RPCs answer from Zebra while its own block cache is still filling. A successful wallet call does not prove indexing, so use the `step.sh cache` check for that.
+- Its RPCs answer from Zebra while its own block cache is still filling. A successful wallet call does not prove indexing, so use the `step.sh cache-holds` check for that. Its cache starts at height 0 in v0.6, so it holds height N once it has N + 1 entries.
+- Zebra reports chain `main` on Mainnet and `test` on public Testnet, custom Testnets, and Regtest. lightwalletd copies that name and keeps its cache under `db/<chain>`. Compact blocks carry hashes in internal byte order, the reverse of Zebra's RPC hex.
 - Keep the `OPTIONS /` 415 response and `/healthz`. An HAProxy edge in front of the chart health-checks both, as the comment in `values.yaml` records.
 
 **Zinder**
@@ -124,6 +131,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - Native `delete` waits by name and misses a StatefulSet's same-name replacement. Use `kubectl delete --wait=false`, then assert a Ready pod with a new UID.
 - Zero tests and all-skipped runs exit 0. Keep the `Passed tests` count check at the end of `run.sh`.
 - Chainsaw reuses an existing namespace without applying the run label. Keep the `owned_namespace` check in `step.sh` before every install, label, and uninstall.
+- `--namespace NAME` runs every test in that existing namespace, and Chainsaw neither labels nor deletes it. `run.sh` passes it only for the read-only scenarios.
 - Chainsaw has no signal handling. `run.sh` owns the process group, the interrupt traps, and the cleanup command it prints.
 
 **Envoy Gateway and kind**
@@ -148,10 +156,11 @@ mise run e2e -- --keep                 # keep the cluster to debug
 mise run e2e -- --network testnet      # public Testnet from the ZF snapshot
 mise run e2e -- --network private private-network
 mise run e2e -- seeder                 # offline DNS protocol smoke check
+mise run e2e -- --context NAME --namespace NS --network testnet zebra-follows-tip lightwalletd-follows-zebra
 mise exec -- helm lint charts/zcash-stack
 ```
 
-- Chart PRs run the unit and Regtest tiers on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner.
+- Chart PRs run the unit and Regtest tiers on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner. That dispatch keeps the Testnet release and runs `zebra-follows-tip` against it. It skips `lightwalletd-follows-zebra`, because that release's lightwalletd is still building its cache from genesis.
 - The kind tier needs Docker. Against a real cluster, use `--context NAME --values FILE`. `run.sh` refuses `--edge` there, so it never replaces a shared Gateway.
 - After an interrupted `--context` run, delete only the namespaces with the printed `zcash-stack-e2e/run=<id>` label. Never sweep `chainsaw-*` namespaces or `e2e` releases on a shared cluster, because other runs use the same names.
 - Report evidence as the command, the revision, and the result. Name the tier that ran. A kind pass does not prove Autopilot admission, cloud storage, load balancers, or DNS.

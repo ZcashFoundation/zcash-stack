@@ -1,16 +1,20 @@
-suite: DNS seeder Services
+suite: DNS seeder
 templates:
   - dns-seeder-service.yaml
+  - dns-seeder-configmap.yaml
+  - dns-seeder-statefulset.yaml
 set:
   dnsSeeder.enabled: true
 tests:
   - it: omits the external traffic policy on a mixed ClusterIP Service
+    template: dns-seeder-service.yaml
     set:
       dnsSeeder.service.type: ClusterIP
     asserts:
       - notExists:
           path: spec.externalTrafficPolicy
   - it: omits the external traffic policy on split ClusterIP Services
+    template: dns-seeder-service.yaml
     set:
       dnsSeeder.service.type: ClusterIP
       dnsSeeder.service.singleMixedService: false
@@ -22,11 +26,13 @@ tests:
           path: spec.externalTrafficPolicy
         documentIndex: 1
   - it: keeps the external traffic policy on a mixed LoadBalancer Service
+    template: dns-seeder-service.yaml
     asserts:
       - equal:
           path: spec.externalTrafficPolicy
           value: Cluster
   - it: keeps the external traffic policy on split NodePort Services
+    template: dns-seeder-service.yaml
     set:
       dnsSeeder.service.type: NodePort
       dnsSeeder.service.singleMixedService: false
@@ -40,3 +46,62 @@ tests:
           path: spec.externalTrafficPolicy
           value: Local
         documentIndex: 1
+  - it: renders no config file by default
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: dns-seeder-configmap.yaml
+      - notExists:
+          path: spec.template.spec.containers[0].args
+        template: dns-seeder-statefulset.yaml
+      - notExists:
+          path: spec.template.spec.volumes
+        template: dns-seeder-statefulset.yaml
+      - notExists:
+          path: spec.template.metadata.annotations
+        template: dns-seeder-statefulset.yaml
+  - it: passes the config file to Zeeder
+    set:
+      dnsSeeder.config: "[zones.testnet]\ndomain = \"seed.example.com\"\n"
+    asserts:
+      - equal:
+          path: data["zeeder.toml"]
+          value: "[zones.testnet]\ndomain = \"seed.example.com\"\n"
+        template: dns-seeder-configmap.yaml
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: ["--config", "/etc/zeeder/zeeder.toml"]
+        template: dns-seeder-statefulset.yaml
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config
+            mountPath: /etc/zeeder
+            readOnly: true
+        template: dns-seeder-statefulset.yaml
+      - equal:
+          path: spec.template.spec.volumes[0].configMap.name
+          value: dns-seeder-config
+        template: dns-seeder-statefulset.yaml
+      - equal:
+          # sha256sum of the config value above.
+          path: spec.template.metadata.annotations["checksum/config"]
+          value: c601b347e36d0408a60a1b4e2c7d26b3390c4445cd397e42912c66d1d4a0b144
+        template: dns-seeder-statefulset.yaml
+  - it: keeps the private Testnet seeder example inside the cluster
+    template: dns-seeder-service.yaml
+    values:
+      - ../examples/zebra-private-testnet.yaml
+      - ../examples/dns-seeder-private-testnet.yaml
+    asserts:
+      - equal:
+          path: spec.type
+          value: ClusterIP
+  - it: renders no config file while the seeder is disabled
+    template: dns-seeder-configmap.yaml
+    set:
+      dnsSeeder.enabled: false
+      dnsSeeder.config: "[zones.testnet]\ndomain = \"seed.example.com\"\n"
+    asserts:
+      - hasDocuments:
+          count: 0

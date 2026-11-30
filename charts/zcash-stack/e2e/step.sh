@@ -23,7 +23,8 @@ install() {
   owned_namespace
   local mode=$1 values=() attachment='{}' override objects
   if [[ "$E2E_NETWORK" == private ]]; then
-    values+=(-f "$E2E_DIR/../examples/zebra-private-testnet.yaml")
+    values+=(-f "$E2E_DIR/../examples/zebra-private-testnet.yaml"
+      -f "$E2E_DIR/../examples/dns-seeder-private-testnet.yaml")
   fi
   values+=(-f values.yaml -f "$E2E_DIR/networks/$E2E_NETWORK.yaml")
   if [[ "$mode" == gateway && -n "${E2E_EDGE:-}" ]]; then
@@ -88,24 +89,33 @@ attach_gateway() {
 }
 
 grpc() (
-  local authority=$1 method=$2 data=${3:-} namespace gateway port host service log pid local_port=
-  IFS=$'\t' read -r namespace gateway port host < <(jq -r '[.namespace, .name, .port, .host] | @tsv' "$endpoint") || return
-  if [[ "$authority" == unknown ]]; then
-    authority="unrouted-$NAMESPACE.${host#*.}"
+  local authority=$1 method=$2 data=${3:-} namespace gateway port host forward_namespace service log pid local_port=
+  local args=(-connect-timeout 5 -max-time 20)
+  if [[ -s "$endpoint" ]]; then
+    IFS=$'\t' read -r namespace gateway port host < <(jq -r '[.namespace, .name, .port, .host] | @tsv' "$endpoint") || return
+    if [[ "$authority" == unknown ]]; then
+      authority="unrouted-$NAMESPACE.${host#*.}"
+    else
+      authority="$host"
+    fi
+    forward_namespace=envoy-gateway-system
+    service="$(kubectl -n "$forward_namespace" get service \
+      -l "gateway.envoyproxy.io/owning-gateway-name=$gateway,gateway.envoyproxy.io/owning-gateway-namespace=$namespace" \
+      -o name)" || return
+    if [[ -z "$service" || "$service" == *$'\n'* ]]; then
+      printf 'Expected one Envoy Service for Gateway %s/%s.\n' "$namespace" "$gateway" >&2
+      return 1
+    fi
+    args+=(-authority "$authority")
+    [[ -z "${E2E_CA_FILE:-}" ]] || args+=(-cacert "$E2E_CA_FILE")
   else
-    authority="$host"
-  fi
-
-  service="$(kubectl -n envoy-gateway-system get service \
-    -l "gateway.envoyproxy.io/owning-gateway-name=$gateway,gateway.envoyproxy.io/owning-gateway-namespace=$namespace" \
-    -o name)" || return
-  if [[ -z "$service" || "$service" == *$'\n'* ]]; then
-    printf 'Expected one Envoy Service for Gateway %s/%s.\n' "$namespace" "$gateway" >&2
-    return 1
+    # No route was attached, so call lightwalletd's plaintext Service directly.
+    forward_namespace=$NAMESPACE service=service/lightwalletd port=9067
+    args+=(-plaintext)
   fi
 
   log="$(mktemp "${E2E_OVERRIDE_LIST%/*}/forward.XXXXXXXX")" || return
-  kubectl -n envoy-gateway-system port-forward --address 127.0.0.1 "$service" ":$port" >"$log" 2>&1 &
+  kubectl -n "$forward_namespace" port-forward --address 127.0.0.1 "$service" ":$port" >"$log" 2>&1 &
   pid=$!
   # The process and its output file belong to this one RPC call.
   # shellcheck disable=SC2064
@@ -121,8 +131,6 @@ grpc() (
     [[ -n "$local_port" ]] || sleep 0.2
   done
 
-  local args=(-authority "$authority" -connect-timeout 5 -max-time 20)
-  [[ -z "${E2E_CA_FILE:-}" ]] || args+=(-cacert "$E2E_CA_FILE")
   [[ -z "$data" ]] || args+=(-d "$data")
   local address="127.0.0.1:$local_port"
   # grpcurl 1.9.4 writes descriptors from describe, but not from a method invocation.
@@ -134,11 +142,21 @@ grpc() (
 )
 
 rpc() {
-  local method=$1 params=${2:-'[]'} pod=${3:-zebra-0}
-  kubectl -n "$NAMESPACE" --request-timeout=25s exec "$pod" -c zebra -- curl -fsS -m 20 \
+  local method=$1 params=${2:-'[]'} pod=${3:-zebra-0} port=18232
+  [[ "$E2E_NETWORK" != mainnet ]] || port=8232
+  # With zebra.rpc.enableCookieAuth, Zebra writes this cookie and rejects calls without it.
+  # curl reads it as config on stdin, so it never reaches an argument list or a log.
+  # shellcheck disable=SC2016 # The pod's shell expands the cookie path and arguments.
+  kubectl -n "$NAMESPACE" --request-timeout=25s exec "$pod" -c zebra -- sh -c '
+    cookie=/var/run/auth/.cookie
+    if [ -e "$cookie" ]; then
+      printf "user = \"%s\"\n" "$(cat "$cookie")" | curl -K - "$@"
+    else
+      curl "$@"
+    fi' rpc -fsS -m 20 \
     -H 'content-type: application/json' \
     --data-binary "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" \
-    http://127.0.0.1:18232
+    "http://127.0.0.1:$port"
 }
 
 retry() {
@@ -233,10 +251,15 @@ persisted() {
   [[ -n "$file" ]] || { printf 'Zebra has not persisted block %s.\n' "$1" >&2; return 1; }
 }
 
+# The chain name that Zebra and lightwalletd report. Regtest and custom Testnets report test.
+chain_name() {
+  if [[ "$E2E_NETWORK" == mainnet ]]; then echo main; else echo test; fi
+}
+
 cache_entries() {
   local bytes
   bytes="$(kubectl -n "$NAMESPACE" --request-timeout=15s exec lightwalletd-0 -c lightwalletd -- \
-    sh -c 'wc -c </srv/lightwalletd/db_volume/db/test/lengths')" || return
+    sh -c "wc -c </srv/lightwalletd/db_volume/db/$(chain_name)/lengths")" || return
   printf '%s\n' "$((bytes / 4))"
 }
 
@@ -247,12 +270,20 @@ cache_at_least() {
   ((entries >= $1))
 }
 
+# lightwalletd's cache starts at height 0 and stays contiguous, so it holds a height
+# once it has one more entry than that height.
+cache_holds() {
+  retry 120 cache_at_least "$(($1 + 1))"
+}
+
+# A freshly installed lightwalletd ingests public Testnet from genesis one block at a
+# time, so the Testnet tier only checks that the count grows.
 cache() {
   local baseline
   if [[ "$E2E_NETWORK" == regtest ]]; then
-    retry 120 cache_at_least "$(($1 + 1))"
+    cache_holds "$1"
   else
-    baseline="$(retry 30 cache_entries)"
+    baseline="$(retry 30 cache_entries)" || return
     retry 120 cache_at_least "$((baseline + 1))"
   fi
 }
@@ -299,6 +330,39 @@ block_range() {
   grpc known GetBlockRange "$request" | jq -cs 'map(.height | tonumber)'
 }
 
+# Compact blocks carry the hash in internal byte order, and Zebra's RPC shows it reversed.
+lightwalletd_hash() {
+  local height=$1 block hash expected
+  block="$(grpc known GetBlock "{\"height\": \"$height\"}")" || return
+  hash="$(jq -er --argjson height "$height" 'select((.height | tonumber) == $height) | .hash' <<<"$block" |
+    base64 -d | od -An -v -tx1 -w1 | tac | tr -d ' \n')" || return
+  expected="$(rpc getblockhash "[$height]" | jq -er '.result | strings')" || return
+  if [[ "$hash" != "$expected" ]]; then
+    printf 'lightwalletd block %s has hash %s, Zebra has %s.\n' "$height" "$hash" "$expected" >&2
+    return 1
+  fi
+  printf '%s\n' "$hash"
+}
+
+zebra_chain() {
+  rpc getblockchaininfo | jq -e --arg chain "$(chain_name)" '
+    if .result.chain == $chain then true else error("Zebra reports chain \(.result.chain), expected \($chain)") end
+  ' >/dev/null
+}
+
+zebra_tip() {
+  rpc getblockchaininfo | jq -ec '.result | {chain, blocks, bestblockhash, estimatedheight}
+    | if .estimatedheight - .blocks < 10 then .
+      else error("Zebra is at height \(.blocks), more than 10 blocks below its estimated tip \(.estimatedheight)") end'
+}
+
+connected_peers() {
+  rpc getpeerinfo | jq -e --argjson min "$1" '
+    [.result[] | select(.connection_state == "connected")] | length
+    | if . >= $min then true else error("Zebra has \(.) connected peers, expected at least \($min)") end
+  ' >/dev/null
+}
+
 seeder_client() {
   kubectl -n "$NAMESPACE" --request-timeout=15s exec dns-client -c client -- "$@"
 }
@@ -332,11 +396,34 @@ seeder_dns() {
   seeder_dig "${transport[@]}" outside.example.com. SOA
 }
 
+seeder_ready() {
+  seeder_client curl -sS -m 5 "http://dns-seeder-0.dns-seeder-headless.$NAMESPACE.svc:8080/ready"
+}
+
+# Zeeder answers in random order, so compare sorted records with the pods' addresses.
+seeder_peers() {
+  local transport=(+notcp +ignore) expected answer
+  [[ "$1" != tcp ]] || transport=(+tcp)
+  expected="$(kubectl -n "$NAMESPACE" --request-timeout=10s get pods -l app=zebra -o json | jq -er '
+    [.items[].status.podIP | strings] | sort
+    | if length == 3 then "NOERROR aa", (.[] | "seed.example.com. 600 IN A \(.)")
+      else error("expected three Zebra pod addresses, got \(.)") end')" || return
+  answer="$(seeder_dig "${transport[@]}" seed.example.com. A |
+    { IFS= read -r status; printf '%s\n' "$status"; LC_ALL=C sort; })" || return
+  if [[ "$answer" != "$expected" ]]; then
+    printf 'Zeeder answered:\n%s\nExpected the Zebra pod addresses:\n%s\n' "$answer" "$expected" >&2
+    return 1
+  fi
+  printf '%s\n' "$answer"
+}
+
 case "${1:-}" in
   install) install gateway ;;
   install-direct) install direct ;;
   seeder-health) retry 180 seeder_health ;;
   seeder-dns) seeder_dns "$2" ;;
+  seeder-ready) seeder_ready ;;
+  seeder-peers) retry 180 seeder_peers "$2" ;;
   uninstall)
     # Chainsaw skips its own deletion but still calls explicit cleanup scripts.
     if [[ "${E2E_KEEP:-false}" != true ]]; then
@@ -358,6 +445,11 @@ case "${1:-}" in
   submit-genesis) submit_genesis ;;
   private-generate) private_generate "$2" ;;
   cache) cache "$2" ;;
+  cache-holds) cache_holds "$2" ;;
+  # A wrong chain fails at once. A public chain can pause between blocks, so wait for the tip.
+  chain) zebra_chain && retry 1200 zebra_tip ;;
+  peers) retry 120 connected_peers "$2" ;;
+  lightwalletd-hash) retry 60 lightwalletd_hash "$2" ;;
   info) retry 120 grpc known GetLightdInfo ;;
   unknown-host) grpc unknown GetLightdInfo ;;
   rpc) shift; rpc "$@" ;;

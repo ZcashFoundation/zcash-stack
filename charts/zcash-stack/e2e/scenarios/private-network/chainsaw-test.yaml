@@ -139,3 +139,48 @@ spec:
             timeout: 2m
             env: [{name: HASH, value: ($nextHash)}]
             content: exec ../../step.sh private-tip 6 "$HASH"
+
+    - name: seeder-serves-the-private-network
+      timeouts: {exec: 3m}
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: dns-client}
+              spec:
+                automountServiceAccountToken: false
+                containers:
+                  - name: client
+                    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
+                    command: ["sleep", "3600"]
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: dns-client
+            for:
+              condition:
+                name: Ready
+                value: "True"
+        - description: Zeeder resolves its peers once, so it starts after every Zebra pod listens.
+          script:
+            content: kubectl -n "$NAMESPACE" scale statefulset dns-seeder --replicas=1
+        - description: The seeder is Ready only with three servable peers.
+          assert:
+            resource:
+              apiVersion: apps/v1
+              kind: StatefulSet
+              metadata: {name: dns-seeder}
+              status:
+                readyReplicas: 1
+        - script:
+            content: exec ../../step.sh seeder-ready
+            check:
+              ($error): null
+              (trim_space($stdout)): "testnet: 3 servable peers (ready)"
+        - script:
+            timeout: 4m
+            content: exec ../../step.sh seeder-peers udp
+        - script:
+            timeout: 4m
+            content: exec ../../step.sh seeder-peers tcp

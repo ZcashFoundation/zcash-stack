@@ -57,9 +57,18 @@ jobs:
         with:
           cache: false
       - name: Run the end-to-end suite
-        env:
-          NETWORK: ${{ inputs.network || 'regtest' }}
-        run: mise run e2e -- --network "$NETWORK"
+        if: (inputs.network || 'regtest') == 'regtest'
+        run: mise run e2e
+      - name: Run the Testnet suite and observe the kept release
+        if: inputs.network == 'testnet'
+        shell: bash
+        run: |
+          mise run e2e -- --network testnet --keep gateway-lightwalletd | tee "$RUNNER_TEMP/testnet.log"
+          read -r cluster work < <(sed -n 's/^Kept kind cluster \([^ ]*\) (KUBECONFIG=\(.*\)\/kubeconfig)\.$/\1 \2/p' "$RUNNER_TEMP/testnet.log")
+          export KUBECONFIG="$work/kubeconfig"
+          namespace="$(mise exec -- kubectl get namespace -l zcash-stack-e2e/run -o jsonpath='{.items[0].metadata.name}')"
+          mise run e2e -- --context "kind-$cluster" --namespace "$namespace" --network testnet \
+            zebra-follows-tip
       - name: Run the private network scenario
         if: (inputs.network || 'regtest') == 'regtest'
         run: mise run e2e -- --network private private-network

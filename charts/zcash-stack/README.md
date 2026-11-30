@@ -545,6 +545,46 @@ Set `dnsSeeder.service.type: ClusterIP` to expose the DNS seeder within the
 cluster. The Service omits `externalTrafficPolicy` in this mode. By default,
 the Service is a LoadBalancer with both UDP and TCP on port 53.
 
+### DNS seeder config file
+
+Set `dnsSeeder.config` to the contents of a Zeeder TOML config file. The chart
+mounts the file and passes it to Zeeder with `--config`. The chart's `ZEEDER__*`
+environment variables, from `dnsSeeder.zones`, `dnsSeeder.env`, and the other
+seeder values, override settings in the file.
+
+A custom Testnet zone, such as a zone for a [private test network](#private-zebra-test-network),
+can only come from the file. It needs Zeeder 1.9.0 or later, such as the
+`zfnd/zeeder:1.9.0` image. The chart's default image is older and rejects the
+custom Testnet fields. To serve one:
+
+- Set `dnsSeeder.zones.testnet.enabled: false`. Zeeder refuses to start when the
+  zone's domain or nameservers come from the environment and its
+  `testnet_parameters` come from the file.
+- Define `[zones.testnet]` in the file with the zone's `domain` and
+  `nameserver`, the network's peers in `initial_testnet_peers`, and a
+  `[zones.testnet.testnet_parameters]` table. Copy the parameters from
+  `zebra.extraConfig`, and list each peer on port 18233.
+- Set `dnsSeeder.service.type: ClusterIP` when the network's peers have private
+  addresses. Zeeder serves private addresses for a custom Testnet, and the
+  default LoadBalancer Service answers anyone who reaches its external address,
+  whether or not the zone's domain is delegated.
+
+The [seeder example](examples/dns-seeder-private-testnet.yaml) serves a zone for
+the [three-node private example](#private-zebra-test-network) on a ClusterIP
+Service. Zeeder resolves its peers only when it starts, so add it to the release
+after the Zebra pods are running:
+
+```bash
+helm upgrade zcash-stack charts/zcash-stack --namespace zcash-private \
+  -f charts/zcash-stack/examples/zebra-private-testnet.yaml \
+  -f charts/zcash-stack/examples/dns-seeder-private-testnet.yaml
+```
+
+Zeeder's
+[operations guide](https://github.com/ZcashFoundation/zeeder/blob/main/docs/operations.md#custom-testnet)
+lists the zone rules. It also describes the risk of a custom Testnet domain
+that is publicly delegated, which would publish those private addresses.
+
 ## Chart tests
 
 Run these commands from the repository root. Install [mise](https://mise.jdx.dev/),
@@ -564,6 +604,7 @@ mise run e2e -- --keep                       # retain the cluster and scenario r
 mise run e2e -- --network testnet            # restore and sync public Testnet
 mise run e2e -- --network private private-network
 mise run e2e -- seeder                      # Zeeder HTTP and DNS smoke check
+mise run e2e -- --context NAME --namespace NAMESPACE --network testnet zebra-follows-tip
 ```
 
 You can run `charts/zcash-stack/e2e/run.sh` with the same arguments when the tools
@@ -604,11 +645,58 @@ Envoy Service. The suite needs permission to manage the run's namespaces and
 chart resources, read the Gateway and Envoy Deployment and Service, and forward
 the port in `envoy-gateway-system`. The runner accepts `--edge` only on kind.
 
-Values apply in this order: private Testnet example (when selected), scenario,
-network, kind Gateway defaults, resolved snapshot, and your `--values` files in
-command-line order. If you interrupt an existing-context run, copy the printed
-`kubectl --context … delete namespace
+Values apply in this order: private Testnet and seeder examples (when selected),
+scenario, network, kind Gateway defaults, resolved snapshot, and your `--values`
+files in command-line order. If you interrupt an existing-context run, copy the
+printed `kubectl --context … delete namespace
 -l zcash-stack-e2e/run=…` command to remove its namespaces and releases.
+
+### Existing releases
+
+The `zebra-follows-tip` and `lightwalletd-follows-zebra` scenarios observe a
+release that already runs on public Testnet or Mainnet. Pass the release's
+context and namespace, and the network it follows.
+
+```bash
+mise run e2e -- --context NAME --namespace NAMESPACE --network testnet \
+  zebra-follows-tip lightwalletd-follows-zebra
+mise run e2e -- --context NAME --namespace NAMESPACE --network mainnet zebra-follows-tip
+```
+
+These scenarios install, change, and delete nothing. The runner does not label
+or delete the namespace you pass. They expect the chart's default names: the
+`zebra-0` and `lightwalletd-0` pods, and the `lightwalletd` Service on port 9067.
+They check these points:
+
+- Zebra reports the network's chain, within 10 blocks of its estimated tip.
+- Zebra has at least three connected peers.
+- A new block arrives within 20 minutes, and Zebra keeps the block it reported
+  as its tip before.
+- The Zebra pod is the same pod, with no new restarts.
+- lightwalletd reports Zebra as its backend, on the same chain.
+- lightwalletd's own cache holds the new block, and lightwalletd serves it with
+  Zebra's block hash. A lightwalletd that is still building its cache fails this
+  check.
+
+`--namespace` requires `--context` and runs only these two scenarios. The
+runner accepts `--network mainnet` only with `--namespace`, because the suite
+never installs a Mainnet node. Each scenario can wait up to 20 minutes for Zebra
+to reach its estimated tip, and up to 20 more for a new block.
+
+The suite does not need cluster-admin. Scenarios that install the chart need
+these permissions:
+
+- Create, label, and delete namespaces.
+- In those namespaces, manage the chart's StatefulSets, Services, ConfigMaps,
+  Secrets (including Helm's release Secrets), PodDisruptionBudgets, and
+  GRPCRoutes.
+- Create, read, and delete pods, scale StatefulSets, read PersistentVolumeClaims
+  and events, and use `pods/exec` and `pods/log`.
+
+The read-only scenarios need these permissions in the release's namespace:
+
+- Read the namespace, pods, Services, and events.
+- Use `pods/exec`, `pods/portforward`, and `pods/log`.
 
 ### Test tiers
 
@@ -629,12 +717,18 @@ command-line order. If you interrupt an existing-context run, copy the printed
   version mismatch can force a sync from genesis. Leave disk space for the
   archive, the extracted Zebra state, and lightwalletd's index. On GitHub,
   dispatch **Chart tests** with `testnet` in the Zcash Foundation repository to
-  use the larger runner.
+  use the larger runner. That workflow keeps the Testnet release and then runs
+  the read-only [`zebra-follows-tip`](#existing-releases) scenario against it.
+  It skips `lightwalletd-follows-zebra`, because the new lightwalletd is still
+  building its cache from genesis.
 - **Private Testnet** uses the [three-node example](examples/zebra-private-testnet.yaml).
   Chainsaw checks that each node reports both siblings as peers, that all three share genesis
   and the mined tip, and agree on a new block after one node is replaced. The
   replacement keeps the same volume claim and loads the previous tip from disk.
-  This scenario skips Gateway and lightwalletd.
+  The scenario then starts the [seeder example](examples/dns-seeder-private-testnet.yaml)
+  with namespace-relative peers. It checks that Zeeder reports three servable
+  peers, and that its A answers over UDP and TCP list exactly the three Zebra
+  pod addresses. This scenario skips Gateway and lightwalletd.
 - **Seeder** checks Zeeder's `/health` endpoint and a ClusterIP Service from a
   client pod. It checks authoritative SOA and NS records and an out-of-zone
   `REFUSED` response over both UDP and TCP. The scenario disables the

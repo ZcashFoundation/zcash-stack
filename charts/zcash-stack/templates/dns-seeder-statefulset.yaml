@@ -17,6 +17,10 @@ spec:
       app: {{ .Values.dnsSeeder.name }}
   template:
     metadata:
+      {{- with .Values.dnsSeeder.config }}
+      annotations:
+        checksum/config: {{ . | sha256sum }}
+      {{- end }}
       labels:
         app: {{ .Values.dnsSeeder.name }}
     spec:
@@ -50,6 +54,10 @@ spec:
         - name: dns-seeder
           image: {{ .Values.dnsSeeder.image.repository }}:{{ .Values.dnsSeeder.image.tag }}{{ with .Values.dnsSeeder.image.hash }}@sha256:{{ . }}{{ end }}
           imagePullPolicy: {{ .Values.dnsSeeder.image.pullPolicy }}
+          {{- if .Values.dnsSeeder.config }}
+          # Appended to the image's `zeeder start` entrypoint.
+          args: ["--config", "/etc/zeeder/zeeder.toml"]
+          {{- end }}
           ports:
             # DNS shares one container port across both protocols; names must be unique.
             - { name: dns-udp, containerPort: {{ .Values.dnsSeeder.dns.listenPort }}, protocol: UDP }
@@ -119,8 +127,19 @@ spec:
             # zebra writes the peer cache under /cache/zebra/network/ (observed path).
             - name: {{ .Values.dnsSeeder.name }}-cache
               mountPath: /cache
+            {{- if .Values.dnsSeeder.config }}
+            - name: config
+              mountPath: /etc/zeeder
+              readOnly: true
+            {{- end }}
           resources:
             {{- toYaml .Values.dnsSeeder.resources | nindent 12 }}
+      {{- if .Values.dnsSeeder.config }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Values.dnsSeeder.name }}-config
+      {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: {{ .Values.dnsSeeder.name }}-cache

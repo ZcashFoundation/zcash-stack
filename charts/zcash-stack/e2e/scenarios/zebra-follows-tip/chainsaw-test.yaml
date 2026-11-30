@@ -1,0 +1,59 @@
+# Observes an existing release through `run.sh --context NAME --namespace NAME`.
+# It installs, applies, changes, and deletes nothing.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: zebra-follows-tip
+spec:
+  steps:
+    # Outputs are visible only within the step that produced them.
+    - name: zebra-follows-the-public-tip
+      try:
+        - assert:
+            timeout: 5m
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: zebra-0}
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+        - description: Record the Zebra pod identity and restart count.
+          script:
+            content: kubectl -n "$NAMESPACE" get pod zebra-0 -o json
+            outputs:
+              - name: pod
+                value: (json_parse($stdout))
+        - description: Zebra is on the network's chain and near its estimated tip.
+          script:
+            timeout: 21m
+            content: exec ../../step.sh chain
+            outputs:
+              - name: tip
+                value: (json_parse($stdout))
+        - script:
+            timeout: 3m
+            content: exec ../../step.sh peers 3
+        - description: A new block arrives from the network.
+          script:
+            timeout: 21m
+            content: exec ../../step.sh advance 1 0
+        - description: Zebra extended the chain it reported.
+          script:
+            env: [{name: HEIGHT, value: "(to_string($tip.blocks))"}]
+            content: exec ../../step.sh rpc getblockhash "[$HEIGHT]"
+            check:
+              ($error): null
+              (json_parse($stdout).result == $tip.bestblockhash): true
+        - description: The same Zebra pod is still running without a restart.
+          assert:
+            timeout: 1m
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: zebra-0
+                uid: ($pod.metadata.uid)
+              status:
+                (containerStatuses[?name == 'zebra']):
+                  - restartCount: ($pod.status.containerStatuses[?name == 'zebra'] | [0].restartCount)

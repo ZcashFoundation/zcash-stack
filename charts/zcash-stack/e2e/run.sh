@@ -6,6 +6,7 @@ KIND_NODE_IMAGE="${E2E_KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7
 ENVOY_GATEWAY_VERSION="${E2E_ENVOY_GATEWAY_VERSION:-v1.10.0}"
 network=regtest
 context=
+namespace=
 edge=
 keep=false
 scenarios=()
@@ -15,11 +16,12 @@ fail() { printf 'E2E preparation failed: %s\n' "$*" >&2; exit 2; }
 
 while (($#)); do
   case "$1" in
-    --network|--context|--edge|--values)
+    --network|--context|--namespace|--edge|--values)
       (($# >= 2)) && [[ -n "$2" && "$2" != -* ]] || fail "$1 requires an argument"
       case "$1" in
         --network) network="$2" ;;
         --context) context="$2" ;;
+        --namespace) namespace="$2" ;;
         --edge) edge="$2" ;;
         --values)
           [[ -f "$2" ]] || fail "values file does not exist: $2"
@@ -29,7 +31,7 @@ while (($#)); do
       shift 2 ;;
     --keep) keep=true; shift ;;
     -h|--help)
-      printf 'Usage: %s [--network regtest|testnet|private] [--context NAME] [--edge FILE]\n       [--values FILE]... [--keep] [SCENARIO]...\n' "$0"
+      printf 'Usage: %s [--network regtest|testnet|private|mainnet] [--context NAME [--namespace NAME]]\n       [--edge FILE] [--values FILE]... [--keep] [SCENARIO]...\n' "$0"
       exit 0 ;;
     --) shift; scenarios+=("$@"); break ;;
     -*) fail "unknown option: $1" ;;
@@ -41,8 +43,12 @@ case "$network" in
   regtest) startup_timeout=5m; default_scenario=gateway-lightwalletd ;;
   testnet) startup_timeout=75m; default_scenario=gateway-lightwalletd ;;
   private) startup_timeout=5m; default_scenario=private-network ;;
+  mainnet) startup_timeout=5m; default_scenario=zebra-follows-tip ;;
   *) fail "unknown network: $network" ;;
 esac
+[[ -z "$namespace" || -n "$context" ]] || fail "--namespace requires --context"
+[[ "$network" != mainnet || -n "$namespace" ]] ||
+  fail "--network mainnet only observes an existing release; pass --context and --namespace"
 export E2E_NETWORK="$network"
 export E2E_KEEP="$keep"
 export E2E_EXISTING_CONTEXT="$context"
@@ -52,17 +58,27 @@ if ((${#scenarios[@]} == 0)); then
 fi
 dirs=()
 needs_gateway=false
+needs_grpcurl=false
 for scenario in "${scenarios[@]}"; do
   [[ "$scenario" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "invalid scenario name: $scenario"
   dir="$E2E_DIR/scenarios/$scenario"
   [[ -f "$dir/chainsaw-test.yaml" ]] || fail "unknown scenario: $scenario"
+  case "$scenario" in
+    zebra-follows-tip|lightwalletd-follows-zebra) ;;
+    *) [[ -z "$namespace" ]] ||
+      fail "--namespace observes an existing release and runs only zebra-follows-tip and lightwalletd-follows-zebra" ;;
+  esac
   case "$scenario:$network" in
+    zebra-follows-tip:testnet|zebra-follows-tip:mainnet|lightwalletd-follows-zebra:testnet|lightwalletd-follows-zebra:mainnet)
+      [[ -n "$namespace" ]] || fail "$scenario observes an existing release; pass --context and --namespace" ;;
+    zebra-follows-tip:*|lightwalletd-follows-zebra:*) fail "$scenario requires --network testnet or mainnet" ;;
     private-network:private) ;;
     private-network:*) fail "private-network requires --network private" ;;
     *:private) fail "--network private requires the private-network scenario" ;;
     seeder:testnet) fail "the seeder scenario does not use a network; omit --network" ;;
-    gateway-lightwalletd:*) needs_gateway=true ;;
+    gateway-lightwalletd:*) needs_gateway=true needs_grpcurl=true ;;
   esac
+  [[ "$scenario" != lightwalletd-follows-zebra ]] || needs_grpcurl=true
   dirs+=("$dir")
 done
 
@@ -71,7 +87,7 @@ if [[ -n "$edge" ]] && ! "$needs_gateway"; then
 fi
 
 tools=(chainsaw helm kubectl jq)
-if "$needs_gateway"; then
+if "$needs_grpcurl"; then
   tools+=(grpcurl)
 fi
 if [[ -n "$context" ]]; then
@@ -87,7 +103,7 @@ else
     [[ -f "$edge" ]] || fail "Gateway manifest does not exist: $edge"
   fi
 fi
-[[ "$network" != testnet ]] || tools+=(curl)
+[[ "$network" != testnet || -n "$namespace" ]] || tools+=(curl)
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || fail "missing required tool: $tool"
 done
@@ -122,7 +138,8 @@ cleanup() {
 }
 
 interrupt() {
-  if [[ -n "$context" && -n "$chainsaw_pid" ]]; then
+  # Chainsaw creates and labels namespaces only when it is not given one.
+  if [[ -n "$context" && -z "$namespace" && -n "$chainsaw_pid" ]]; then
     printf 'Clean up this run on context %s with:\n  kubectl --context %q delete namespace -l %q\n' \
       "$context" "$context" "zcash-stack-e2e/run=$E2E_RUN_ID" >&2
   fi
@@ -136,7 +153,7 @@ export E2E_OVERRIDE_LIST="$work/overrides"
 printf '%s\n' "${overrides[@]}" >"$E2E_OVERRIDE_LIST"
 export E2E_SNAPSHOT_VALUES="$work/snapshot.json"
 
-if [[ "$network" == testnet ]]; then
+if [[ "$network" == testnet && -z "$namespace" ]]; then
   snapshot="$(
     curl --fail --silent --show-error --max-time 30 https://snapshots.zfnd.org/testnet/snapshots.json |
       jq -ce '
@@ -199,6 +216,10 @@ if [[ -n "$context" ]]; then
     fail "could not load context $context"
   export KUBECONFIG="$work/kubeconfig"
   kubectl --request-timeout=10s get --raw=/version >/dev/null || fail "could not reach context $context"
+  if [[ -n "$namespace" ]]; then
+    kubectl --request-timeout=10s get namespace "$namespace" >/dev/null ||
+      fail "namespace $namespace does not exist on context $context"
+  fi
 else
   export KUBECONFIG="$work/kubeconfig"
   name="${E2E_CLUSTER_PREFIX:-zcash-stack-e2e}-${E2E_RUN_ID,,}"
@@ -219,6 +240,8 @@ chainsaw_args=(--config "$E2E_DIR/chainsaw.yaml" --no-color --assert-timeout "$s
 if "$keep"; then
   chainsaw_args+=(--skip-delete)
 fi
+# Chainsaw runs in an existing namespace without labeling or deleting it.
+[[ -z "$namespace" ]] || chainsaw_args+=(--namespace "$namespace")
 printf 'JUnit report: %s/%s.xml\n' "$report_dir" "$E2E_RUN_ID"
 
 # Isolate the job so an interrupt can stop Chainsaw and all its operation children.

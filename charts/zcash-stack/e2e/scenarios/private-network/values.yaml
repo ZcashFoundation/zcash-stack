@@ -1,6 +1,17 @@
 zebra:
   enabled: true
+  # step.sh authenticates RPC calls with the cookie when Zebra writes one.
+  rpc:
+    enableCookieAuth: true
 lightwalletd:
   enabled: false
 gatewayApi:
   enabled: false
+# step.sh loads examples/dns-seeder-private-testnet.yaml for this network.
+dnsSeeder:
+  enabled: true
+  # Zeeder resolves its initial peers once, so the test scales it up after the
+  # Zebra pods are listening.
+  replicas: 0
+  # Ready only once all three Zebra nodes are servable.
+  readyThreshold: 3
