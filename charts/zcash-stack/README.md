@@ -855,7 +855,8 @@ an empty database and the test fails.
   genesis and waits for peers, so the Job reaches its deadline and fails. The
   second Job passes only if deleting the first Job's import kept the source
   snapshot. The hostpath driver copies files, so this tier checks the Job,
-  claim, and import mechanics, not snapshots of a running node.
+  claim, and import mechanics, not snapshots of a running node. Chart pull
+  requests run this tier.
 
 lightwalletd builds its own block cache from genesis in the background. Its RPCs
 can serve chain data from Zebra while the cache fills. The suite checks for

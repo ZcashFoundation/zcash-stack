@@ -178,7 +178,7 @@ mise run e2e -- --context NAME --state-job FILE state-job
 mise exec -- helm lint charts/zcash-stack
 ```
 
-- Chart PRs run the unit and Regtest tiers on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner. That dispatch keeps the Testnet release and runs `zebra-follows-tip` against it. It skips `lightwalletd-follows-zebra`, because that release's lightwalletd is still building its cache from genesis.
+- Chart PRs run the unit tier and the Regtest, private network, seeder, and snapshot clone scenarios on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner. That dispatch keeps the Testnet release and runs `zebra-follows-tip` against it. It skips `lightwalletd-follows-zebra`, because that release's lightwalletd is still building its cache from genesis.
 - The kind tier needs Docker. Against a real cluster, use `--context NAME --values FILE`. `run.sh` refuses `--edge` there, so it never replaces a shared Gateway.
 - After an interrupted `--context` run, delete only the namespaces, and after `state-job` the VolumeSnapshotContents, with the printed `zcash-stack-e2e/run=<id>` label. Never sweep `chainsaw-*` namespaces or `e2e` releases on a shared cluster, because other runs use the same names.
 - Report evidence as the command, the revision, and the result. Name the tier that ran. A kind pass does not prove Autopilot admission, cloud storage, load balancers, or DNS.
