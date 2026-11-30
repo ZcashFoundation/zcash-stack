@@ -21,8 +21,12 @@ owned_namespace() {
 
 install() {
   owned_namespace
-  local values=(-f values.yaml -f "$E2E_DIR/networks/$E2E_NETWORK.yaml") attachment='{}' override
-  if [[ -n "${E2E_EDGE:-}" ]]; then
+  local mode=$1 values=() attachment='{}' override objects
+  if [[ "$E2E_NETWORK" == private ]]; then
+    values+=(-f "$E2E_DIR/../examples/zebra-private-testnet.yaml")
+  fi
+  values+=(-f values.yaml -f "$E2E_DIR/networks/$E2E_NETWORK.yaml")
+  if [[ "$mode" == gateway && -n "${E2E_EDGE:-}" ]]; then
     attachment="$(jq -c --arg ns "$NAMESPACE" '
       {gatewayApi: {hostnames: [$ns + "." + .domain], parentRefs: [del(.domain)]}}
     ' <<<"$E2E_EDGE")"
@@ -33,21 +37,33 @@ install() {
     [[ -z "$override" ]] || values+=(-f "$override")
   done <"$E2E_OVERRIDE_LIST"
 
+  if [[ "$mode" == gateway || -n "$E2E_EXISTING_CONTEXT" ]]; then
+    objects="$(helm template e2e "$E2E_DIR/.." -n "$NAMESPACE" "${values[@]}" <<<"$attachment" |
+      kubectl -n "$NAMESPACE" create --dry-run=client -f - -o json |
+      jq -sc '[.[] | (.items // [.])[]]')"
+  fi
+  if [[ -n "$E2E_EXISTING_CONTEXT" ]]; then
+    jq -e --arg ns "$NAMESPACE" '
+      [.[] | select(.metadata.namespace != $ns) | .kind + "/" + .metadata.name]
+      | if length > 0 then error("chart resources must fit inside the test namespace: " + join(", ")) else true end
+    ' <<<"$objects" >/dev/null
+  fi
+  if [[ "$mode" == gateway ]]; then
+    attach_gateway "$objects"
+  fi
+  owned_namespace
+  exec helm install e2e "$E2E_DIR/.." -n "$NAMESPACE" "${values[@]}" <<<"$attachment"
+}
+
+attach_gateway() {
   local parent labels
-  parent="$(helm template e2e "$E2E_DIR/.." -n "$NAMESPACE" "${values[@]}" <<<"$attachment" |
-    kubectl -n "$NAMESPACE" create --dry-run=client -f - -o json |
-    jq -sce --arg ns "$NAMESPACE" --arg context "$E2E_EXISTING_CONTEXT" '
-      [.[] | (.items // [.])[]] as $objects
-      | if $context != "" then
-          [$objects[] | select(.metadata.namespace != $ns) | .kind + "/" + .metadata.name]
-          | if length > 0 then error("chart resources must fit inside the test namespace: " + join(", ")) else . end
-        else [] end
-      | [$objects[] | select(.kind == "GRPCRoute" and .metadata.name == "e2e-lightwalletd-grpc")][0].spec
-      | .parentRefs[0] + {host: .hostnames[0]}
-      | .namespace //= $ns
-      | if .name and .sectionName and .host then {name, namespace, sectionName, host}
-        else error("set the GRPCRoute hostname and Gateway parent name, namespace, and sectionName") end
-    ')"
+  parent="$(jq -ce --arg ns "$NAMESPACE" '
+    [.[] | select(.kind == "GRPCRoute" and .metadata.name == "e2e-lightwalletd-grpc")][0].spec
+    | .parentRefs[0] + {host: .hostnames[0]}
+    | .namespace //= $ns
+    | if .name and .sectionName and .host then {name, namespace, sectionName, host}
+      else error("set the GRPCRoute hostname and Gateway parent name, namespace, and sectionName") end
+  ' <<<"$1")"
 
   kubectl --request-timeout=10s -n "$(jq -r .namespace <<<"$parent")" get gateway "$(jq -r .name <<<"$parent")" -o json |
     jq -ce --argjson parent "$parent" --arg ns "$NAMESPACE" '
@@ -69,8 +85,6 @@ install() {
     owned_namespace
     kubectl --request-timeout=10s label namespace "$NAMESPACE" "${labels[@]}"
   fi
-  owned_namespace
-  exec helm install e2e "$E2E_DIR/.." -n "$NAMESPACE" "${values[@]}" <<<"$attachment"
 }
 
 grpc() (
@@ -120,8 +134,8 @@ grpc() (
 )
 
 rpc() {
-  local method=$1 params=${2:-'[]'}
-  kubectl -n "$NAMESPACE" --request-timeout=25s exec zebra-0 -c zebra -- curl -fsS -m 20 \
+  local method=$1 params=${2:-'[]'} pod=${3:-zebra-0}
+  kubectl -n "$NAMESPACE" --request-timeout=25s exec "$pod" -c zebra -- curl -fsS -m 20 \
     -H 'content-type: application/json' \
     --data-binary "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" \
     http://127.0.0.1:18232
@@ -143,6 +157,64 @@ retry() {
 
 height() {
   rpc getblockcount | jq -er '.result | numbers'
+}
+
+private_mesh() {
+  local pods pod peers siblings
+  pods="$(kubectl -n "$NAMESPACE" --request-timeout=10s get pods -l app=zebra -o json)" || return
+  for pod in zebra-0 zebra-1 zebra-2; do
+    siblings="$(jq -c --arg pod "$pod" '
+      [.items[] | select(.metadata.name != $pod) | .status.podIP | strings] | unique
+    ' <<<"$pods")" || return
+    peers="$(rpc getpeerinfo '[]' "$pod")" || return
+    # getpeerinfo lists recently live peers, so it can still report a replaced pod's
+    # old IP, and a current IP whose link has stalled. Shared tips prove propagation.
+    jq -e --arg pod "$pod" --argjson siblings "$siblings" '
+      [.result[] | select(.connection_state == "connected") | .addr | sub(":[0-9]+$"; "")] | unique as $connected
+      | if ($siblings | length) == 2 and all($siblings[]; . as $ip | $connected | index($ip) != null)
+        then true else error("\($pod) connected to \($connected), expected both siblings \($siblings)") end
+    ' <<<"$peers" >/dev/null || return
+  done
+}
+
+private_tip() {
+  local height=$1 hash=$2 pod
+  for pod in zebra-0 zebra-1 zebra-2; do
+    rpc getblockchaininfo '[]' "$pod" | jq -e --arg pod "$pod" --argjson height "$height" --arg hash "$hash" '
+      if .result.blocks == $height and .result.bestblockhash == $hash then true
+      else error("\($pod) expected tip \($height) \($hash), got \(.result // .error)") end
+    ' >/dev/null || return
+  done
+}
+
+private_cache_tip() {
+  local height=$1 hash=$2
+  kubectl -n "$NAMESPACE" --request-timeout=10s logs zebra-0 -c zebra |
+    grep -F "loaded Zebra state cache chain_tip=Some((block::Hash(\"$hash\"), Height($height)))"
+}
+
+block_template() {
+  rpc getblocktemplate | jq -e '.result.height | numbers'
+}
+
+submit_genesis() {
+  local hex
+  hex="$(tr -d '\r\n' <"$E2E_DIR/../examples/testnet-genesis.hex")"
+  rpc submitblock "[\"$hex\"]"
+}
+
+private_generate() {
+  local blocks=$1 response deadline=$((SECONDS + 90))
+  # getblocktemplate can answer before generate's mempool check succeeds.
+  while true; do
+    response="$(rpc generate "[$blocks]")"
+    if ! jq -e '.error.message // "" | contains("mempool is not active")' <<<"$response" >/dev/null ||
+      ((SECONDS >= deadline)); then
+      printf '%s\n' "$response"
+      return
+    fi
+    sleep 3
+  done
 }
 
 height_at_least() {
@@ -227,8 +299,44 @@ block_range() {
   grpc known GetBlockRange "$request" | jq -cs 'map(.height | tonumber)'
 }
 
+seeder_client() {
+  kubectl -n "$NAMESPACE" --request-timeout=15s exec dns-client -c client -- "$@"
+}
+
+seeder_health() {
+  seeder_client curl -fsS -m 5 -o /dev/null -w '%{http_code}\n' \
+    "http://dns-seeder-0.dns-seeder-headless.$NAMESPACE.svc:8080/health"
+}
+
+seeder_dig() {
+  seeder_client dig "@dns-seeder.$NAMESPACE.svc" -p 53 +time=3 +tries=2 +norecurse \
+    +noall +comments +answer "$@" |
+    awk '
+      /^;; ->>HEADER<<-/ { split($6, code, ","); status = code[1] }
+      /^;; flags:/ {
+        authority = ""
+        for (i = 3; i <= NF; i++) if ($i ~ /^aa;?$/ && status == "NOERROR") authority = " aa"
+        print status authority
+      }
+      /^[^;[:space:]]/ { $1 = $1; print }
+    '
+}
+
+seeder_dns() {
+  local transport=(+notcp +ignore)
+  if [[ "$1" == tcp ]]; then
+    transport=(+tcp)
+  fi
+  seeder_dig "${transport[@]}" seed.example.com. SOA
+  seeder_dig "${transport[@]}" seed.example.com. NS
+  seeder_dig "${transport[@]}" outside.example.com. SOA
+}
+
 case "${1:-}" in
-  install) install ;;
+  install) install gateway ;;
+  install-direct) install direct ;;
+  seeder-health) retry 180 seeder_health ;;
+  seeder-dns) seeder_dns "$2" ;;
   uninstall)
     # Chainsaw skips its own deletion but still calls explicit cleanup scripts.
     if [[ "${E2E_KEEP:-false}" != true ]]; then
@@ -242,7 +350,13 @@ case "${1:-}" in
         get gateway "$(jq -r .name "$endpoint")" -o yaml
     fi ;;
   persisted)
-    if [[ "$E2E_NETWORK" == regtest ]]; then retry 60 persisted "$2"; fi ;;
+    if [[ "$E2E_NETWORK" != testnet ]]; then retry 60 persisted "$2"; fi ;;
+  private-mesh) retry 180 private_mesh ;;
+  private-tip) retry 90 private_tip "$2" "$3" ;;
+  private-cache-tip) private_cache_tip "$2" "$3" ;;
+  block-template) retry 90 block_template ;;
+  submit-genesis) submit_genesis ;;
+  private-generate) private_generate "$2" ;;
   cache) cache "$2" ;;
   info) retry 120 grpc known GetLightdInfo ;;
   unknown-host) grpc unknown GetLightdInfo ;;

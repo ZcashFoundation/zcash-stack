@@ -1,0 +1,6 @@
+zebra:
+  enabled: true
+lightwalletd:
+  enabled: false
+gatewayApi:
+  enabled: false

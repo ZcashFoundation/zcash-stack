@@ -1,0 +1,10 @@
+# step.sh loads examples/zebra-private-testnet.yaml before applying this overlay.
+zebra:
+  # Resolve peers within the namespace Chainsaw assigned to the test.
+  initialPeers:
+    - zebra-0.zebra-service:18233
+    - zebra-1.zebra-service:18233
+    - zebra-2.zebra-service:18233
+  volumes:
+    data:
+      size: 1Gi

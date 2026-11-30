@@ -37,6 +37,8 @@ jobs:
         uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
         with:
           cache: false
+      - name: Lint the shell scripts
+        run: mise run lint
       - name: Run the unit suites
         run: mise run unit
 
@@ -58,6 +60,12 @@ jobs:
         env:
           NETWORK: ${{ inputs.network || 'regtest' }}
         run: mise run e2e -- --network "$NETWORK"
+      - name: Run the private network scenario
+        if: (inputs.network || 'regtest') == 'regtest'
+        run: mise run e2e -- --network private private-network
+      - name: Run the seeder scenario
+        if: (inputs.network || 'regtest') == 'regtest'
+        run: mise run e2e -- seeder
       - name: Upload the JUnit report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

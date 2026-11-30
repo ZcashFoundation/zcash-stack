@@ -1,0 +1,18 @@
+lightwalletd:
+  enabled: false
+dnsSeeder:
+  enabled: true
+  service:
+    type: ClusterIP
+  zones:
+    mainnet:
+      enabled: false
+    testnet:
+      enabled: true
+      domain: seed.example.com
+      nameserver: ns.example.com
+      ttl: 300
+  probes:
+    # /ready requires servable peers. Only liveness is needed for static DNS.
+    readiness:
+      enabled: false
