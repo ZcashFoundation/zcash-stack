@@ -261,14 +261,20 @@ cache_at_least() {
   ((entries >= $1))
 }
 
-# On a public chain, pass the entry count recorded before the chain advanced.
-# Without it, the count taken now must grow, which a synced lightwalletd does only on a new block.
+# lightwalletd's cache starts at height 0 and stays contiguous, so it holds a height
+# once it has one more entry than that height.
+cache_holds() {
+  retry 120 cache_at_least "$(($1 + 1))"
+}
+
+# A freshly installed lightwalletd ingests public Testnet from genesis one block at a
+# time, so the Testnet tier only checks that the count grows.
 cache() {
-  local baseline=${2:-}
+  local baseline
   if [[ "$E2E_NETWORK" == regtest ]]; then
-    retry 120 cache_at_least "$(($1 + 1))"
+    cache_holds "$1"
   else
-    [[ -n "$baseline" ]] || baseline="$(retry 30 cache_entries)"
+    baseline="$(retry 30 cache_entries)" || return
     retry 120 cache_at_least "$((baseline + 1))"
   fi
 }
@@ -429,8 +435,8 @@ case "${1:-}" in
   block-template) retry 90 block_template ;;
   submit-genesis) submit_genesis ;;
   private-generate) private_generate "$2" ;;
-  cache) cache "$2" "${3:-}" ;;
-  cache-entries) retry 30 cache_entries ;;
+  cache) cache "$2" ;;
+  cache-holds) cache_holds "$2" ;;
   # A wrong chain fails at once. A public chain can pause between blocks, so wait for the tip.
   chain) zebra_chain && retry 1200 zebra_tip ;;
   peers) retry 120 connected_peers "$2" ;;

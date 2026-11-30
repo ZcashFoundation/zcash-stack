@@ -674,8 +674,9 @@ They check these points:
   as its tip before.
 - The Zebra pod is the same pod, with no new restarts.
 - lightwalletd reports Zebra as its backend, on the same chain.
-- lightwalletd serves the new block with Zebra's block hash and adds it to its
-  cache.
+- lightwalletd's own cache holds the new block, and lightwalletd serves it with
+  Zebra's block hash. A lightwalletd that is still building its cache fails this
+  check.
 
 `--namespace` requires `--context` and runs only these two scenarios. The
 runner accepts `--network mainnet` only with `--namespace`, because the suite
@@ -717,7 +718,9 @@ The read-only scenarios need these permissions in the release's namespace:
   archive, the extracted Zebra state, and lightwalletd's index. On GitHub,
   dispatch **Chart tests** with `testnet` in the Zcash Foundation repository to
   use the larger runner. That workflow keeps the Testnet release and then runs
-  the [read-only scenarios](#existing-releases) against it.
+  the read-only [`zebra-follows-tip`](#existing-releases) scenario against it.
+  It skips `lightwalletd-follows-zebra`, because the new lightwalletd is still
+  building its cache from genesis.
 - **Private Testnet** uses the [three-node example](examples/zebra-private-testnet.yaml).
   Chainsaw checks that each node reports both siblings as peers, that all three share genesis
   and the mined tip, and agree on a new block after one node is replaced. The

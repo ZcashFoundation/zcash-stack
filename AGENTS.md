@@ -97,7 +97,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 
 **lightwalletd**
 
-- Its RPCs answer from Zebra while its own block cache is still filling. A successful wallet call does not prove indexing, so use the `step.sh cache` check for that.
+- Its RPCs answer from Zebra while its own block cache is still filling. A successful wallet call does not prove indexing, so use the `step.sh cache-holds` check for that. Its cache starts at height 0 in v0.6, so it holds height N once it has N + 1 entries.
 - Zebra reports chain `main` on Mainnet and `test` on public Testnet, custom Testnets, and Regtest. lightwalletd copies that name and keeps its cache under `db/<chain>`. Compact blocks carry hashes in internal byte order, the reverse of Zebra's RPC hex.
 - Keep the `OPTIONS /` 415 response and `/healthz`. An HAProxy edge in front of the chart health-checks both, as the comment in `values.yaml` records.
 
@@ -160,7 +160,7 @@ mise run e2e -- --context NAME --namespace NS --network testnet zebra-follows-ti
 mise exec -- helm lint charts/zcash-stack
 ```
 
-- Chart PRs run the unit and Regtest tiers on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner. That dispatch keeps the Testnet release and runs the read-only scenarios against it.
+- Chart PRs run the unit and Regtest tiers on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner. That dispatch keeps the Testnet release and runs `zebra-follows-tip` against it. It skips `lightwalletd-follows-zebra`, because that release's lightwalletd is still building its cache from genesis.
 - The kind tier needs Docker. Against a real cluster, use `--context NAME --values FILE`. `run.sh` refuses `--edge` there, so it never replaces a shared Gateway.
 - After an interrupted `--context` run, delete only the namespaces with the printed `zcash-stack-e2e/run=<id>` label. Never sweep `chainsaw-*` namespaces or `e2e` releases on a shared cluster, because other runs use the same names.
 - Report evidence as the command, the revision, and the result. Name the tier that ran. A kind pass does not prove Autopilot admission, cloud storage, load balancers, or DNS.
