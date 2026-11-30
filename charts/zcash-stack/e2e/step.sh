@@ -88,24 +88,33 @@ attach_gateway() {
 }
 
 grpc() (
-  local authority=$1 method=$2 data=${3:-} namespace gateway port host service log pid local_port=
-  IFS=$'\t' read -r namespace gateway port host < <(jq -r '[.namespace, .name, .port, .host] | @tsv' "$endpoint") || return
-  if [[ "$authority" == unknown ]]; then
-    authority="unrouted-$NAMESPACE.${host#*.}"
+  local authority=$1 method=$2 data=${3:-} namespace gateway port host forward_namespace service log pid local_port=
+  local args=(-connect-timeout 5 -max-time 20)
+  if [[ -s "$endpoint" ]]; then
+    IFS=$'\t' read -r namespace gateway port host < <(jq -r '[.namespace, .name, .port, .host] | @tsv' "$endpoint") || return
+    if [[ "$authority" == unknown ]]; then
+      authority="unrouted-$NAMESPACE.${host#*.}"
+    else
+      authority="$host"
+    fi
+    forward_namespace=envoy-gateway-system
+    service="$(kubectl -n "$forward_namespace" get service \
+      -l "gateway.envoyproxy.io/owning-gateway-name=$gateway,gateway.envoyproxy.io/owning-gateway-namespace=$namespace" \
+      -o name)" || return
+    if [[ -z "$service" || "$service" == *$'\n'* ]]; then
+      printf 'Expected one Envoy Service for Gateway %s/%s.\n' "$namespace" "$gateway" >&2
+      return 1
+    fi
+    args+=(-authority "$authority")
+    [[ -z "${E2E_CA_FILE:-}" ]] || args+=(-cacert "$E2E_CA_FILE")
   else
-    authority="$host"
-  fi
-
-  service="$(kubectl -n envoy-gateway-system get service \
-    -l "gateway.envoyproxy.io/owning-gateway-name=$gateway,gateway.envoyproxy.io/owning-gateway-namespace=$namespace" \
-    -o name)" || return
-  if [[ -z "$service" || "$service" == *$'\n'* ]]; then
-    printf 'Expected one Envoy Service for Gateway %s/%s.\n' "$namespace" "$gateway" >&2
-    return 1
+    # No route was attached, so call lightwalletd's plaintext Service directly.
+    forward_namespace=$NAMESPACE service=service/lightwalletd port=9067
+    args+=(-plaintext)
   fi
 
   log="$(mktemp "${E2E_OVERRIDE_LIST%/*}/forward.XXXXXXXX")" || return
-  kubectl -n envoy-gateway-system port-forward --address 127.0.0.1 "$service" ":$port" >"$log" 2>&1 &
+  kubectl -n "$forward_namespace" port-forward --address 127.0.0.1 "$service" ":$port" >"$log" 2>&1 &
   pid=$!
   # The process and its output file belong to this one RPC call.
   # shellcheck disable=SC2064
@@ -121,8 +130,6 @@ grpc() (
     [[ -n "$local_port" ]] || sleep 0.2
   done
 
-  local args=(-authority "$authority" -connect-timeout 5 -max-time 20)
-  [[ -z "${E2E_CA_FILE:-}" ]] || args+=(-cacert "$E2E_CA_FILE")
   [[ -z "$data" ]] || args+=(-d "$data")
   local address="127.0.0.1:$local_port"
   # grpcurl 1.9.4 writes descriptors from describe, but not from a method invocation.
@@ -134,11 +141,12 @@ grpc() (
 )
 
 rpc() {
-  local method=$1 params=${2:-'[]'} pod=${3:-zebra-0}
+  local method=$1 params=${2:-'[]'} pod=${3:-zebra-0} port=18232
+  [[ "$E2E_NETWORK" != mainnet ]] || port=8232
   kubectl -n "$NAMESPACE" --request-timeout=25s exec "$pod" -c zebra -- curl -fsS -m 20 \
     -H 'content-type: application/json' \
     --data-binary "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" \
-    http://127.0.0.1:18232
+    "http://127.0.0.1:$port"
 }
 
 retry() {
@@ -233,10 +241,15 @@ persisted() {
   [[ -n "$file" ]] || { printf 'Zebra has not persisted block %s.\n' "$1" >&2; return 1; }
 }
 
+# The chain name that Zebra and lightwalletd report. Regtest and custom Testnets report test.
+chain_name() {
+  if [[ "$E2E_NETWORK" == mainnet ]]; then echo main; else echo test; fi
+}
+
 cache_entries() {
   local bytes
   bytes="$(kubectl -n "$NAMESPACE" --request-timeout=15s exec lightwalletd-0 -c lightwalletd -- \
-    sh -c 'wc -c </srv/lightwalletd/db_volume/db/test/lengths')" || return
+    sh -c "wc -c </srv/lightwalletd/db_volume/db/$(chain_name)/lengths")" || return
   printf '%s\n' "$((bytes / 4))"
 }
 
@@ -247,12 +260,14 @@ cache_at_least() {
   ((entries >= $1))
 }
 
+# On a public chain, pass the entry count recorded before the chain advanced.
+# Without it, the count taken now must grow, which a synced lightwalletd does only on a new block.
 cache() {
-  local baseline
+  local baseline=${2:-}
   if [[ "$E2E_NETWORK" == regtest ]]; then
     retry 120 cache_at_least "$(($1 + 1))"
   else
-    baseline="$(retry 30 cache_entries)"
+    [[ -n "$baseline" ]] || baseline="$(retry 30 cache_entries)"
     retry 120 cache_at_least "$((baseline + 1))"
   fi
 }
@@ -297,6 +312,39 @@ block_range() {
   local request
   request="$(jq -n --arg start "$1" --arg end "$2" '{start: {height: $start}, end: {height: $end}}')" || return
   grpc known GetBlockRange "$request" | jq -cs 'map(.height | tonumber)'
+}
+
+# Compact blocks carry the hash in internal byte order, and Zebra's RPC shows it reversed.
+lightwalletd_hash() {
+  local height=$1 block hash expected
+  block="$(grpc known GetBlock "{\"height\": \"$height\"}")" || return
+  hash="$(jq -er --argjson height "$height" 'select((.height | tonumber) == $height) | .hash' <<<"$block" |
+    base64 -d | od -An -v -tx1 -w1 | tac | tr -d ' \n')" || return
+  expected="$(rpc getblockhash "[$height]" | jq -er '.result | strings')" || return
+  if [[ "$hash" != "$expected" ]]; then
+    printf 'lightwalletd block %s has hash %s, Zebra has %s.\n' "$height" "$hash" "$expected" >&2
+    return 1
+  fi
+  printf '%s\n' "$hash"
+}
+
+zebra_chain() {
+  rpc getblockchaininfo | jq -e --arg chain "$(chain_name)" '
+    if .result.chain == $chain then true else error("Zebra reports chain \(.result.chain), expected \($chain)") end
+  ' >/dev/null
+}
+
+zebra_tip() {
+  rpc getblockchaininfo | jq -ec '.result | {chain, blocks, bestblockhash, estimatedheight}
+    | if .estimatedheight - .blocks < 10 then .
+      else error("Zebra is at height \(.blocks), more than 10 blocks below its estimated tip \(.estimatedheight)") end'
+}
+
+connected_peers() {
+  rpc getpeerinfo | jq -e --argjson min "$1" '
+    [.result[] | select(.connection_state == "connected")] | length
+    | if . >= $min then true else error("Zebra has \(.) connected peers, expected at least \($min)") end
+  ' >/dev/null
 }
 
 seeder_client() {
@@ -380,7 +428,12 @@ case "${1:-}" in
   block-template) retry 90 block_template ;;
   submit-genesis) submit_genesis ;;
   private-generate) private_generate "$2" ;;
-  cache) cache "$2" ;;
+  cache) cache "$2" "${3:-}" ;;
+  cache-entries) retry 30 cache_entries ;;
+  # A wrong chain fails at once. A public chain can pause between blocks, so wait for the tip.
+  chain) zebra_chain && retry 1200 zebra_tip ;;
+  peers) retry 120 connected_peers "$2" ;;
+  lightwalletd-hash) retry 60 lightwalletd_hash "$2" ;;
   info) retry 120 grpc known GetLightdInfo ;;
   unknown-host) grpc unknown GetLightdInfo ;;
   rpc) shift; rpc "$@" ;;

@@ -43,6 +43,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - Only `lightwalletd` is enabled by default, and its `init-rpc` waits forever for `rpcService: zebra`. Every values file and test sets `enabled` explicitly for each workload it wants.
 - Zinder ports are defined in `zcash-stack.zinderPorts` and repeated as literals in `gateway-routes.yaml`. Change both together.
 - Put each new scenario under `e2e/scenarios/` and select it by directory name. Default scenarios and startup budgets are set by network in `run.sh`. Add network values in `e2e/networks/`. Define a snapshot source, RPC port, cache path, or block progression only when the network needs one.
+- `zebra-follows-tip` and `lightwalletd-follows-zebra` are read-only. They observe an existing release through `--context NAME --namespace NAME` and have no `values.yaml`. Keep install, cleanup, `apply`, delete, and scale operations out of them, because they run against long-lived releases. Give each of their asserts its own `timeout:`, because the Testnet startup budget is 75 minutes. Mainnet exists only for them and has no network values file.
 
 ## Which primitive to use
 
@@ -97,6 +98,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 **lightwalletd**
 
 - Its RPCs answer from Zebra while its own block cache is still filling. A successful wallet call does not prove indexing, so use the `step.sh cache` check for that.
+- Zebra reports chain `main` on Mainnet and `test` on public Testnet, custom Testnets, and Regtest. lightwalletd copies that name and keeps its cache under `db/<chain>`. Compact blocks carry hashes in internal byte order, the reverse of Zebra's RPC hex.
 - Keep the `OPTIONS /` 415 response and `/healthz`. An HAProxy edge in front of the chart health-checks both, as the comment in `values.yaml` records.
 
 **Zinder**
@@ -129,6 +131,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - Native `delete` waits by name and misses a StatefulSet's same-name replacement. Use `kubectl delete --wait=false`, then assert a Ready pod with a new UID.
 - Zero tests and all-skipped runs exit 0. Keep the `Passed tests` count check at the end of `run.sh`.
 - Chainsaw reuses an existing namespace without applying the run label. Keep the `owned_namespace` check in `step.sh` before every install, label, and uninstall.
+- `--namespace NAME` runs every test in that existing namespace, and Chainsaw neither labels nor deletes it. `run.sh` passes it only for the read-only scenarios.
 - Chainsaw has no signal handling. `run.sh` owns the process group, the interrupt traps, and the cleanup command it prints.
 
 **Envoy Gateway and kind**
@@ -153,10 +156,11 @@ mise run e2e -- --keep                 # keep the cluster to debug
 mise run e2e -- --network testnet      # public Testnet from the ZF snapshot
 mise run e2e -- --network private private-network
 mise run e2e -- seeder                 # offline DNS protocol smoke check
+mise run e2e -- --context NAME --namespace NS --network testnet zebra-follows-tip lightwalletd-follows-zebra
 mise exec -- helm lint charts/zcash-stack
 ```
 
-- Chart PRs run the unit and Regtest tiers on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner.
+- Chart PRs run the unit and Regtest tiers on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner. That dispatch keeps the Testnet release and runs the read-only scenarios against it.
 - The kind tier needs Docker. Against a real cluster, use `--context NAME --values FILE`. `run.sh` refuses `--edge` there, so it never replaces a shared Gateway.
 - After an interrupted `--context` run, delete only the namespaces with the printed `zcash-stack-e2e/run=<id>` label. Never sweep `chainsaw-*` namespaces or `e2e` releases on a shared cluster, because other runs use the same names.
 - Report evidence as the command, the revision, and the result. Name the tier that ran. A kind pass does not prove Autopilot admission, cloud storage, load balancers, or DNS.

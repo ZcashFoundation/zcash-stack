@@ -623,6 +623,7 @@ mise run e2e -- --keep                       # retain the cluster and scenario r
 mise run e2e -- --network testnet            # restore and sync public Testnet
 mise run e2e -- --network private private-network
 mise run e2e -- seeder                      # Zeeder HTTP and DNS smoke check
+mise run e2e -- --context NAME --namespace NAMESPACE --network testnet zebra-follows-tip
 ```
 
 You can run `charts/zcash-stack/e2e/run.sh` with the same arguments when the tools
@@ -669,6 +670,52 @@ command-line order. If you interrupt an existing-context run, copy the printed
 `kubectl --context … delete namespace
 -l zcash-stack-e2e/run=…` command to remove its namespaces and releases.
 
+### Existing releases
+
+The `zebra-follows-tip` and `lightwalletd-follows-zebra` scenarios observe a
+release that already runs on public Testnet or Mainnet. Pass the release's
+context and namespace, and the network it follows.
+
+```bash
+mise run e2e -- --context NAME --namespace NAMESPACE --network testnet \
+  zebra-follows-tip lightwalletd-follows-zebra
+mise run e2e -- --context NAME --namespace NAMESPACE --network mainnet zebra-follows-tip
+```
+
+These scenarios install, change, and delete nothing. The runner does not label
+or delete the namespace you pass. They expect the chart's default names: the
+`zebra-0` and `lightwalletd-0` pods, and the `lightwalletd` Service on port 9067.
+They check these points:
+
+- Zebra reports the network's chain, within 10 blocks of its estimated tip.
+- Zebra has at least three connected peers.
+- A new block arrives within 20 minutes, and Zebra keeps the block it reported
+  as its tip before.
+- The Zebra pod is the same pod, with no new restarts.
+- lightwalletd reports Zebra as its backend, on the same chain.
+- lightwalletd serves the new block with Zebra's block hash and adds it to its
+  cache.
+
+`--namespace` requires `--context` and runs only these two scenarios. The
+runner accepts `--network mainnet` only with `--namespace`, because the suite
+never installs a Mainnet node. Each scenario can wait up to 20 minutes for Zebra
+to reach its estimated tip, and up to 20 more for a new block.
+
+The suite does not need cluster-admin. Scenarios that install the chart need
+these permissions:
+
+- Create, label, and delete namespaces.
+- In those namespaces, manage the chart's StatefulSets, Services, ConfigMaps,
+  Secrets (including Helm's release Secrets), PodDisruptionBudgets, and
+  GRPCRoutes.
+- Create, read, and delete pods, scale StatefulSets, read PersistentVolumeClaims
+  and events, and use `pods/exec` and `pods/log`.
+
+The read-only scenarios need these permissions in the release's namespace:
+
+- Read the namespace, pods, Services, and events.
+- Use `pods/exec`, `pods/portforward`, and `pods/log`.
+
 ### Test tiers
 
 - **Unit** checks Helm rendering offline.
@@ -688,7 +735,8 @@ command-line order. If you interrupt an existing-context run, copy the printed
   version mismatch can force a sync from genesis. Leave disk space for the
   archive, the extracted Zebra state, and lightwalletd's index. On GitHub,
   dispatch **Chart tests** with `testnet` in the Zcash Foundation repository to
-  use the larger runner.
+  use the larger runner. That workflow keeps the Testnet release and then runs
+  the [read-only scenarios](#existing-releases) against it.
 - **Private Testnet** uses the [three-node example](examples/zebra-private-testnet.yaml).
   Chainsaw checks that each node reports both siblings as peers, that all three share genesis
   and the mined tip, and agree on a new block after one node is replaced. The

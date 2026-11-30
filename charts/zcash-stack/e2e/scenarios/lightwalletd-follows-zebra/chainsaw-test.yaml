@@ -1,0 +1,75 @@
+# Observes an existing release through `run.sh --context NAME --namespace NAME`.
+# It installs, applies, changes, and deletes nothing.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: lightwalletd-follows-zebra
+spec:
+  steps:
+    # Outputs are visible only within the step that produced them.
+    - name: lightwalletd-follows-the-public-tip
+      try:
+        - assert:
+            timeout: 5m
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: zebra-0}
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+        - assert:
+            timeout: 5m
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: lightwalletd-0}
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+        - description: Zebra is on the network's chain and near its estimated tip.
+          script:
+            timeout: 21m
+            content: exec ../../step.sh chain
+            outputs:
+              - name: tip
+                value: (json_parse($stdout))
+        - description: lightwalletd uses Zebra as its backend, on the same chain.
+          script:
+            timeout: 3m
+            content: exec ../../step.sh info
+            check:
+              ($error): null
+              (starts_with(json_parse($stdout).zcashdSubversion, '/Zebra:')): true
+              (json_parse($stdout).chainName == $tip.chain): true
+        - description: Record lightwalletd's cache size before the chain advances.
+          script:
+            timeout: 2m
+            content: exec ../../step.sh cache-entries
+            outputs:
+              - name: cacheEntries
+                value: (trim_space($stdout))
+        - description: A new block arrives from the network.
+          script:
+            timeout: 21m
+            content: exec ../../step.sh advance 1 0
+            outputs:
+              - name: blocks
+                value: (json_parse($stdout))
+        - description: lightwalletd reports the new block.
+          script:
+            timeout: 4m
+            env: [{name: END, value: "(to_string($blocks.end))"}]
+            content: exec ../../step.sh latest "$END"
+        - description: lightwalletd serves the new block with Zebra's hash.
+          script:
+            timeout: 4m
+            env: [{name: END, value: "(to_string($blocks.end))"}]
+            content: exec ../../step.sh lightwalletd-hash "$END"
+        - description: lightwalletd indexed the new block on disk.
+          script:
+            timeout: 3m
+            env:
+              - {name: END, value: "(to_string($blocks.end))"}
+              - {name: BASELINE, value: ($cacheEntries)}
+            content: exec ../../step.sh cache "$END" "$BASELINE"
