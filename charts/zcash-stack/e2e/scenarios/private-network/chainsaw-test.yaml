@@ -1,0 +1,123 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: private-network
+spec:
+  bindings:
+    - name: genesisHash
+      value: "05a60a92d99d85997cce3b87616c089f6124d7342af37106edc76126334a2c38"
+  steps:
+    - name: zebra-mesh-ready
+      try:
+        - script:
+            timeout: 1m
+            content: exec ../../step.sh install-direct
+        - assert:
+            resource:
+              apiVersion: apps/v1
+              kind: StatefulSet
+              metadata: {name: zebra}
+              status:
+                readyReplicas: 3
+        - script:
+            timeout: 4m
+            content: exec ../../step.sh private-mesh
+      cleanup:
+        - script:
+            timeout: 3m
+            content: exec ../../step.sh uninstall
+
+    - name: genesis-propagates
+      try:
+        - script:
+            content: exec ../../step.sh submit-genesis
+            check:
+              ($error): null
+              (contains(keys(json_parse($stdout)), 'result')): true
+              (json_parse($stdout).result): null
+              (json_parse($stdout).error): null
+        - script:
+            timeout: 2m
+            env: [{name: HASH, value: ($genesisHash)}]
+            content: exec ../../step.sh private-tip 0 "$HASH"
+        - script:
+            timeout: 2m
+            content: exec ../../step.sh block-template
+
+    - name: blocks-propagate-across-pod-replacement
+      try:
+        - script:
+            timeout: 2m
+            content: exec ../../step.sh private-generate 5
+            check:
+              ($error): null
+              (json_parse($stdout).error): null
+              (length(json_parse($stdout).result || `[]`)): 5
+            outputs:
+              - name: minedHash
+                value: (json_parse($stdout).result[-1])
+        - script:
+            timeout: 2m
+            env: [{name: HASH, value: ($minedHash)}]
+            content: exec ../../step.sh private-tip 5 "$HASH"
+        - script:
+            timeout: 90s
+            env: [{name: HASH, value: ($minedHash)}]
+            content: exec ../../step.sh persisted "$HASH"
+        - script:
+            content: kubectl -n "$NAMESPACE" get pod zebra-0 -o jsonpath='{.metadata.uid}'
+            outputs:
+              - name: zebraUid
+                value: (trim_space($stdout))
+        - script:
+            content: kubectl -n "$NAMESPACE" get pvc zebra-data-zebra-0 -o jsonpath='{.metadata.uid}'
+            outputs:
+              - name: claimUid
+                value: (trim_space($stdout))
+        - script:
+            content: kubectl -n "$NAMESPACE" delete pod zebra-0 --wait=false
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: zebra-0
+                (uid != $zebraUid): true
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: PersistentVolumeClaim
+              metadata:
+                name: zebra-data-zebra-0
+                uid: ($claimUid)
+        - description: Zebra loaded the mined tip from disk during startup.
+          script:
+            env: [{name: HASH, value: ($minedHash)}]
+            content: exec ../../step.sh private-cache-tip 5 "$HASH"
+        - script:
+            timeout: 2m
+            env: [{name: HASH, value: ($minedHash)}]
+            content: exec ../../step.sh private-tip 5 "$HASH"
+        - script:
+            timeout: 4m
+            content: exec ../../step.sh private-mesh
+        - script:
+            timeout: 2m
+            content: exec ../../step.sh block-template
+        - script:
+            timeout: 2m
+            content: exec ../../step.sh private-generate 1
+            check:
+              ($error): null
+              (json_parse($stdout).error): null
+              (length(json_parse($stdout).result || `[]`)): 1
+            outputs:
+              - name: nextHash
+                value: (json_parse($stdout).result[0])
+        - script:
+            timeout: 2m
+            env: [{name: HASH, value: ($nextHash)}]
+            content: exec ../../step.sh private-tip 6 "$HASH"

@@ -29,7 +29,7 @@ while (($#)); do
       shift 2 ;;
     --keep) keep=true; shift ;;
     -h|--help)
-      printf 'Usage: %s [--network regtest|testnet] [--context NAME] [--edge FILE]\n       [--values FILE]... [--keep] [SCENARIO]...\n' "$0"
+      printf 'Usage: %s [--network regtest|testnet|private] [--context NAME] [--edge FILE]\n       [--values FILE]... [--keep] [SCENARIO]...\n' "$0"
       exit 0 ;;
     --) shift; scenarios+=("$@"); break ;;
     -*) fail "unknown option: $1" ;;
@@ -38,33 +38,53 @@ while (($#)); do
 done
 
 case "$network" in
-  regtest) startup_timeout=5m ;;
-  testnet) startup_timeout=75m ;;
+  regtest) startup_timeout=5m; default_scenario=gateway-lightwalletd ;;
+  testnet) startup_timeout=75m; default_scenario=gateway-lightwalletd ;;
+  private) startup_timeout=5m; default_scenario=private-network ;;
   *) fail "unknown network: $network" ;;
 esac
 export E2E_NETWORK="$network"
 export E2E_KEEP="$keep"
 export E2E_EXISTING_CONTEXT="$context"
 
+if ((${#scenarios[@]} == 0)); then
+  scenarios=("$default_scenario")
+fi
 dirs=()
+needs_gateway=false
 for scenario in "${scenarios[@]}"; do
   [[ "$scenario" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "invalid scenario name: $scenario"
   dir="$E2E_DIR/scenarios/$scenario"
   [[ -f "$dir/chainsaw-test.yaml" ]] || fail "unknown scenario: $scenario"
+  case "$scenario:$network" in
+    private-network:private) ;;
+    private-network:*) fail "private-network requires --network private" ;;
+    *:private) fail "--network private requires the private-network scenario" ;;
+    gateway-lightwalletd:*) needs_gateway=true ;;
+  esac
   dirs+=("$dir")
 done
-if ((${#dirs[@]} == 0)); then
-  dirs=("$E2E_DIR/scenarios")
+
+if [[ -n "$edge" ]] && ! "$needs_gateway"; then
+  fail "--edge requires the gateway-lightwalletd scenario"
 fi
 
-tools=(chainsaw helm kubectl grpcurl jq)
+tools=(chainsaw helm kubectl jq)
+if "$needs_gateway"; then
+  tools+=(grpcurl)
+fi
 if [[ -n "$context" ]]; then
   [[ -z "$edge" ]] || fail "--edge installs a Gateway and requires a disposable cluster"
-  (("${#overrides[@]}" > 0)) || fail "--context requires --values with the route attachment"
+  if "$needs_gateway"; then
+    (("${#overrides[@]}" > 0)) || fail "--context requires --values with the route attachment"
+  fi
 else
-  tools+=(docker kind openssl)
-  edge="${edge:-$E2E_DIR/edge/gateway.yaml}"
-  [[ -f "$edge" ]] || fail "Gateway manifest does not exist: $edge"
+  tools+=(docker kind)
+  if "$needs_gateway"; then
+    tools+=(openssl)
+    edge="${edge:-$E2E_DIR/edge/gateway.yaml}"
+    [[ -f "$edge" ]] || fail "Gateway manifest does not exist: $edge"
+  fi
 fi
 [[ "$network" != testnet ]] || tools+=(curl)
 for tool in "${tools[@]}"; do
@@ -186,7 +206,9 @@ else
   cluster="$name"
   kind create cluster --name "$cluster" --image "$KIND_NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 180s ||
     fail "could not create kind cluster $cluster"
-  prepare_edge
+  if "$needs_gateway"; then
+    prepare_edge
+  fi
 fi
 
 report_dir="$E2E_DIR/reports"

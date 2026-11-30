@@ -548,7 +548,8 @@ the Service is a LoadBalancer with both UDP and TCP on port 53.
 ## Chart tests
 
 Run these commands from the repository root. Install [mise](https://mise.jdx.dev/),
-Docker and OpenSSL for kind runs, and curl for Testnet. Install the pinned tools once.
+Docker for kind runs, OpenSSL for the Gateway scenario, and curl for public
+Testnet. Install the pinned tools once.
 
 ```bash
 mise trust
@@ -557,25 +558,27 @@ mise install
 
 ```bash
 mise run unit                               # Helm template assertions
-mise run e2e                                # all scenarios on a fresh Regtest kind cluster
+mise run e2e                                # Gateway scenario on a fresh Regtest kind cluster
 mise run e2e -- gateway-lightwalletd         # one scenario
 mise run e2e -- --keep                       # retain the cluster and scenario resources
-mise run e2e -- --network testnet             # restore and sync public Testnet
+mise run e2e -- --network testnet            # restore and sync public Testnet
+mise run e2e -- --network private private-network
 ```
 
 You can run `charts/zcash-stack/e2e/run.sh` with the same arguments when the tools
 in [mise.toml](../../mise.toml) are on your `PATH`. Each run prints its JUnit report
 path under `charts/zcash-stack/e2e/reports/`. On failure, Chainsaw prints the step,
-namespace events, pod details and logs, and route and Gateway status. With
+namespace events, pod details and logs, and Gateway status for the Gateway scenario. With
 `--keep`, the runner prints the kind cluster name and kubeconfig path. Use those
 to delete the cluster with `kind delete cluster --name NAME --kubeconfig PATH`
 when you finish debugging.
 
 ### Gateways and existing clusters
 
-On kind, `--edge FILE` installs a rendered Envoy Gateway manifest. The runner
+The `gateway-lightwalletd` scenario installs Envoy Gateway on kind. Use
+`--edge FILE` to supply a rendered Gateway manifest. The runner
 issues test certificates for its HTTPS hostnames and attaches the route to
-the single terminating wildcard HTTPS listener. Each scenario uses
+the single terminating wildcard HTTPS listener. The route hostname is
 `<namespace>.<wildcard-domain>`. The suite supports namespace selectors that
 use `matchLabels` and applies those labels to its own test namespace.
 
@@ -600,9 +603,10 @@ Envoy Service. The suite needs permission to manage the run's namespaces and
 chart resources, read the Gateway and Envoy Deployment and Service, and forward
 the port in `envoy-gateway-system`. The runner accepts `--edge` only on kind.
 
-Values apply in this order: scenario, network, kind Gateway defaults, resolved
-snapshot, and your `--values` files in command-line order. If you interrupt an
-existing-context run, copy the printed `kubectl --context … delete namespace
+Values apply in this order: private Testnet example (when selected), scenario,
+network, kind Gateway defaults, resolved snapshot, and your `--values` files in
+command-line order. If you interrupt an existing-context run, copy the printed
+`kubectl --context … delete namespace
 -l zcash-stack-e2e/run=…` command to remove its namespaces and releases.
 
 ### Test tiers
@@ -612,7 +616,7 @@ existing-context run, copy the printed `kubectl --context … delete namespace
   private chain, and checks that lightwalletd follows the chain across a Zebra
   restart. Chart pull requests run this tier and the unit tests on standard
   GitHub runners.
-- **Testnet** runs the same scenarios with public Testnet peers. The runner
+- **Testnet** runs the Gateway scenario with public Testnet peers. The runner
   resolves the entry with the `latest` role from the
   [Zcash Foundation Testnet snapshot index](https://snapshots.zfnd.org/testnet/snapshots.json).
   The chart downloads the Zstandard archive, verifies the SHA-256 from the
@@ -625,6 +629,11 @@ existing-context run, copy the printed `kubectl --context … delete namespace
   archive, the extracted Zebra state, and lightwalletd's index. On GitHub,
   dispatch **Chart tests** with `testnet` in the Zcash Foundation repository to
   use the larger runner.
+- **Private Testnet** uses the [three-node example](examples/zebra-private-testnet.yaml).
+  Chainsaw checks that all three nodes connect to their siblings, share genesis
+  and the mined tip, and agree on a new block after one node is replaced. The
+  replacement keeps the same volume claim and loads the previous tip from disk.
+  This scenario skips Gateway and lightwalletd.
 
 lightwalletd builds its own block cache from genesis in the background. Its RPCs
 can serve chain data from Zebra while the cache fills. The suite checks for
@@ -635,15 +644,13 @@ Testnet.
 
 Create a directory under
 [`e2e/scenarios/`](e2e/scenarios/) with `values.yaml` for what to deploy and
-`chainsaw-test.yaml` for what to check. Chainsaw discovers the directory
-automatically. Use
+`chainsaw-test.yaml` for what to check. Use
 [`gateway-lightwalletd`](e2e/scenarios/gateway-lightwalletd/chainsaw-test.yaml)
 as an example for Helm installation and cleanup, Kubernetes assertions, and
-client calls. Keep network settings in `e2e/networks/` and use the `advance`
-helper when a test needs new blocks. Select the new scenario by passing its
-directory name to `mise run e2e --`. To add a network, also define its startup
-budget, snapshot source, Zebra RPC port, and block progression in the launcher
-and helper.
+client calls. Select a scenario by passing its directory name to
+`mise run e2e --`. Add network settings in `e2e/networks/` and set the default
+scenario and startup budget in `e2e/run.sh`. Networks can reuse the existing
+Zebra RPC and block-progression helpers in `e2e/step.sh`.
 
 ## Kubernetes cheat sheet
 

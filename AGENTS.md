@@ -42,7 +42,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - Workload resources are named from `<workload>.name`, not the release name, so two releases cannot share a namespace. The exceptions are routes and Ingresses (`<release>-<name>`), the RPC credentials Secret (`<release>-node-rpc`), and ClusterRoles (`<namespace>-<name>-noderead`).
 - Only `lightwalletd` is enabled by default, and its `init-rpc` waits forever for `rpcService: zebra`. Every values file and test sets `enabled` explicitly for each workload it wants.
 - Zinder ports are defined in `zcash-stack.zinderPorts` and repeated as literals in `gateway-routes.yaml`. Change both together.
-- A new scenario is a new directory under `e2e/scenarios/`; Chainsaw discovers it. A new network needs a `networks/` file, its startup budget and snapshot source in `run.sh`, and its RPC port (`18232` today), lightwalletd cache path (`db/test/lengths`), and block progression in `step.sh`.
+- Put each new scenario under `e2e/scenarios/` and select it by directory name. Default scenarios and startup budgets are set by network in `run.sh`. Add network values in `e2e/networks/`. Define a snapshot source, RPC port, cache path, or block progression only when the network needs one.
 
 ## Which primitive to use
 
@@ -75,11 +75,11 @@ Standing rules for coding agents in this repository. Each rule states the reason
 
 **Zebra**
 
-- Regtest keeps only localhost initial peers, so Regtest pods cannot peer. A multi-pod private network is a custom Testnet set through `zebra.extraConfig`. Copy `charts/zcash-stack/examples/zebra-private-testnet.yaml`.
+- Regtest keeps only localhost initial peers, so Regtest pods cannot peer. A multi-pod private network is a custom Testnet set through `zebra.extraConfig`. The private e2e tier loads `charts/zcash-stack/examples/zebra-private-testnet.yaml` directly. Its overlay in `e2e/networks/private.yaml` sets namespace-relative peer addresses and a smaller claim.
 - Zebra's environment variables cannot set arrays such as `network_magic`. Set `[network.testnet_parameters]` through `zebra.extraConfig`.
 - `extraConfig` is appended with `nindent`. After any change to `zebra-configmap.yaml`, parse the rendered `zebrad.toml` as TOML, because a whitespace slip silently joins two lines.
 - `zebra.initialPeers` replaces Zebra's default DNS seeders. It does not add to them.
-- A fresh custom Testnet is Ready with an empty chain. Submit `charts/zcash-stack/examples/testnet-genesis.hex` once, wait until `getblocktemplate` answers, and only then call `generate`. `generate` works only with `disable_pow = true`.
+- A fresh custom Testnet is Ready with an empty chain. Submit `charts/zcash-stack/examples/testnet-genesis.hex` once, wait until `getblocktemplate` answers, and only then call `generate`. Zebra can still reject mining while the mempool activates. Retry that explicit rejection only, since a timed-out call might have mined blocks. `generate` works only with `disable_pow = true`.
 - The e2e Regtest network sets `zebra.testnet: true` for the ports, `ZEBRA_NETWORK__NETWORK: Regtest`, `ZEBRA_HEALTH__MIN_CONNECTED_PEERS: "0"`, and `enforceOnTestnet: false`. Without the last two, a peerless node fails its health check and an idle chain never reports Ready.
 - Zebra RPC has no authentication by default. Keep it on ClusterIP Services and never route it through a Gateway or LoadBalancer.
 - The chart sets `command:` on Zebra, which bypasses the image entrypoint's `setpriv` privilege drop. Zebra runs as root unless `zebra.rpc.enableCookieAuth` is true, so any new command override or wrapper must set `runAsUser` explicitly.
@@ -136,10 +136,11 @@ Standing rules for coding agents in this repository. Each rule states the reason
 ```bash
 mise trust && mise install
 mise run unit                          # helm-unittest suites, offline
-mise run e2e                           # all scenarios, Regtest, fresh kind cluster
+mise run e2e                           # Gateway scenario, Regtest, fresh kind cluster
 mise run e2e -- gateway-lightwalletd   # one scenario
 mise run e2e -- --keep                 # keep the cluster to debug
 mise run e2e -- --network testnet      # public Testnet from the ZF snapshot
+mise run e2e -- --network private private-network
 mise exec -- helm lint charts/zcash-stack
 ```
 
