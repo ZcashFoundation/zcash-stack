@@ -806,9 +806,10 @@ one RocksDB write batch with its write-ahead log on, so a crash-consistent
 snapshot of a running node opens at a consistent block. Most cloud block
 storage snapshots are crash-consistent. A driver that copies files, such as
 the CSI hostpath driver, is not, so stop Zebra before you snapshot its claim
-with one. The test image's Zebra must use the snapshot's database major
-version, or the previous one when Zebra can upgrade it. Otherwise Zebra starts
-an empty database and the test fails.
+with one. The snapshot's database major version must match the test image's
+Zebra, or be the major just before it when that Zebra upgrades the previous
+major in place. Zebra keeps each major version in its own directory, so it
+starts an empty database on any other snapshot, and the test fails.
 
 ### Test tiers
 
