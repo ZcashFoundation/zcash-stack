@@ -545,6 +545,65 @@ Set `dnsSeeder.service.type: ClusterIP` to expose the DNS seeder within the
 cluster. The Service omits `externalTrafficPolicy` in this mode. By default,
 the Service is a LoadBalancer with both UDP and TCP on port 53.
 
+### DNS seeder config file
+
+Set `dnsSeeder.config` to the contents of a Zeeder TOML config file. The chart
+mounts the file and passes it to Zeeder with `--config`. The chart's `ZEEDER__*`
+environment variables, from `dnsSeeder.zones`, `dnsSeeder.env`, and the other
+seeder values, override settings in the file.
+
+A custom Testnet zone, such as a zone for a [private test network](#private-zebra-test-network),
+can only come from the file. It needs Zeeder 1.9.0 or later, such as the
+`zfnd/zeeder:1.9.0` image below. The chart's default image is older and rejects
+the custom Testnet fields. To serve one:
+
+- Set `dnsSeeder.zones.testnet.enabled: false`. Zeeder refuses to start when the
+  zone's domain or nameservers come from the environment and its
+  `testnet_parameters` come from the file.
+- Define `[zones.testnet]` in the file with the zone's `domain` and
+  `nameserver`, the network's peers in `initial_testnet_peers`, and a
+  `[zones.testnet.testnet_parameters]` table. Copy the parameters from
+  `zebra.extraConfig`, and list each peer on port 18233.
+
+For example, for the three-node private example:
+
+```yaml
+dnsSeeder:
+  enabled: true
+  image:
+    repository: zfnd/zeeder
+    tag: "1.9.0"
+    hash: 0f37c0c3cf1fb75b9a11e6246cc342c107c4c3d9434e8b3e3eb71f8ade3e5bb5
+  zones:
+    mainnet:
+      enabled: false
+    testnet:
+      enabled: false
+  config: |
+    [zones.testnet]
+    domain = "seed.example.com"
+    nameserver = "ns.example.com"
+    initial_testnet_peers = [
+        "zebra-0.zebra-service.zcash-private.svc.cluster.local:18233",
+        "zebra-1.zebra-service.zcash-private.svc.cluster.local:18233",
+        "zebra-2.zebra-service.zcash-private.svc.cluster.local:18233",
+    ]
+
+    [zones.testnet.testnet_parameters]
+    network_name = "PrivateTestnet"
+    network_magic = [90, 70, 84, 49]
+    slow_start_interval = 0
+    disable_pow = true
+
+    [zones.testnet.testnet_parameters.activation_heights]
+    NU6 = 1
+```
+
+Zeeder serves private addresses for a custom Testnet. Its
+[operations guide](https://github.com/ZcashFoundation/zeeder/blob/main/docs/operations.md#custom-testnet)
+lists the zone rules. It also describes the risk of a custom Testnet domain
+that is publicly delegated, which would publish those private addresses.
+
 ## Chart tests
 
 Run these commands from the repository root. Install [mise](https://mise.jdx.dev/),
