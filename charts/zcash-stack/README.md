@@ -745,16 +745,18 @@ because a value other than the image's makes cargo rebuild the tests.
 
 The runner does these steps:
 
-1. It checks that the snapshot is ready to use, that the StorageClass
-   provisions with the snapshot's CSI driver, and that the StorageClass
-   deletes volumes when their claims are deleted. A class that retains volumes
-   would leave a full-size disk behind after every run.
+1. It checks that `env` does not set `ZEBRA_STATE__CACHE_DIR`, that the
+   snapshot is ready to use, that the StorageClass provisions with the
+   snapshot's CSI driver, and that the StorageClass deletes volumes when their
+   claims are deleted. A class that retains volumes would leave a full-size
+   disk behind after every run.
 2. It imports the snapshot into the run's namespace through a cluster-scoped
    VolumeSnapshotContent named `zcash-stack-e2e-<run>-state-job`, labeled
    `zcash-stack-e2e/run=<run>`, with `deletionPolicy: Retain`.
 3. It restores a claim of the snapshot's restore size and runs the Job with
    the claim mounted at `/home/zebra/.cache/zebra`. It sets
-   `ZEBRA_STATE__CACHE_DIR` to that path. The container runs as root with no
+   `ZEBRA_STATE__CACHE_DIR` to that path, so Zebra opens the cloned state
+   rather than another directory. The container runs as root with no
    `fsGroup`, so the Zebra image's entrypoint changes the state's owner and
    drops to its own user, as it does under Docker.
 4. When the Job completes or fails, the runner saves the pod log to

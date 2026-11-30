@@ -5,7 +5,7 @@
 # (NAMESPACE/NAME), storageClass (provisions with the snapshot's driver), image, and
 # deadlineSeconds (the Job's activeDeadlineSeconds, under the 4h wait below). The
 # optional bindings are listed with their defaults. mountPath also sets
-# ZEBRA_STATE__CACHE_DIR, so the two cannot differ.
+# ZEBRA_STATE__CACHE_DIR, so the two cannot differ, and env must not set it.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: StepTemplate
 metadata:
@@ -22,6 +22,15 @@ spec:
     - name: mountPath
       value: /home/zebra/.cache/zebra
   try:
+    # Kubernetes uses the last of duplicate env names, so a caller's value would win.
+    - description: The Job's env leaves ZEBRA_STATE__CACHE_DIR to mountPath.
+      script:
+        env:
+          - name: ENV_NAMES
+            value: (join(' ', ($env || `[]`)[].name))
+          - name: MOUNT_PATH
+            value: ($mountPath)
+        content: exec ../../step.sh state-env "$ENV_NAMES" "$MOUNT_PATH"
     - description: The source snapshot is ready, and the StorageClass can restore it.
       script:
         env:
