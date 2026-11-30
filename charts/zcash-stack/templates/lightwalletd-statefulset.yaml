@@ -56,7 +56,22 @@ spec:
       # Wait for the backend RPC node before starting lightwalletd.
       - name: init-rpc
         image: busybox:{{ .Values.global.images.busybox.tag }}@sha256:{{ .Values.global.images.busybox.hash }}
-        command: ['sh', '-c', "until nc -zv {{ .Values.lightwalletd.rpcService }}:{{ if eq (include "zcash-stack.testnet" $) "true" }}18232{{ else }}8232{{ end }}; do echo waiting for rpc; sleep 2; done"]
+        command: ['sh', '-c', 'until nc -zv "$RPCHOST" "$RPCPORT"; do echo waiting for rpc; sleep 2; done']
+        # The same host and port lightwalletd uses, including extraEnv overrides.
+        env:
+          {{- if not (hasKey $extraEnv "RPCHOST") }}
+          - name: RPCHOST
+            value: {{ .Values.lightwalletd.rpcService | quote }}
+          {{- end }}
+          {{- if not (hasKey $extraEnv "RPCPORT") }}
+          - name: RPCPORT
+            value: {{ ternary "18232" "8232" (eq (include "zcash-stack.testnet" .) "true") | quote }}
+          {{- end }}
+          {{- range .Values.lightwalletd.extraEnv }}
+          {{- if has .name (list "RPCHOST" "RPCPORT") }}
+          - {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- end }}
       containers:
       - name: lightwalletd
         image: {{ .Values.lightwalletd.image.repository }}:{{ .Values.lightwalletd.image.tag }}{{ with .Values.lightwalletd.image.hash }}@sha256:{{ . }}{{ end }}

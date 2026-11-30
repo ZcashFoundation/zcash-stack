@@ -411,7 +411,7 @@ persistentVolumeClaimRetentionPolicy:
 {{- fail "volumes.data.dataSource and initSnapshot.enabled cannot be used together" -}}
 {{- end }}
 dataSource:
-  apiGroup: {{ .apiGroup | default "snapshot.storage.k8s.io" }}
+  apiGroup: {{ ternary .apiGroup "snapshot.storage.k8s.io" (hasKey . "apiGroup") | quote }}
   kind: {{ .kind | default "VolumeSnapshot" }}
   name: {{ required "volumes.data.dataSource.name is required" .name | quote }}
 {{- end }}

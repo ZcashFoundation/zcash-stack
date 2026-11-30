@@ -111,3 +111,29 @@ tests:
       - matchRegex:
           path: spec.template.spec.initContainers[0].args[0]
           pattern: '--checksum=sha-256="\$SHA256"'
+  - it: keeps an empty API group for a volume cloned from another claim
+    template: zebra-statefulset.yaml
+    values:
+      - values/sandbox.yaml
+    set:
+      zebra.volumes.data.dataSource: {apiGroup: "", kind: PersistentVolumeClaim, name: zebra-source}
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.dataSource
+          value: {apiGroup: "", kind: PersistentVolumeClaim, name: zebra-source}
+  - it: waits for the RPC host and port that lightwalletd is configured with
+    template: lightwalletd-statefulset.yaml
+    set:
+      lightwalletd.extraEnv:
+        - name: RPCHOST
+          value: other-node
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content: {name: RPCHOST, value: other-node}
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content: {name: RPCPORT, value: "8232"}
+      - notContains:
+          path: spec.template.spec.initContainers[0].env
+          content: {name: RPCHOST, value: zebra}
