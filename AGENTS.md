@@ -84,6 +84,11 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - Zebra RPC has no authentication by default. Keep it on ClusterIP Services and never route it through a Gateway or LoadBalancer.
 - The chart sets `command:` on Zebra, which bypasses the image entrypoint's `setpriv` privilege drop. Zebra runs as root unless `zebra.rpc.enableCookieAuth` is true, so any new command override or wrapper must set `runAsUser` explicitly.
 
+**Zeeder**
+
+- `/ready` requires servable peers in each zone. The seeder smoke scenario disables that probe and checks `/health` directly. The DNS checks use SOA and NS records and out-of-zone refusal, which work with an empty peer cache.
+- The seeder fixture's zone, TTL, and nameserver are set in `e2e/scenarios/seeder/values.yaml`. Its queries are in `e2e/step.sh`, and its expected wire responses are in `e2e/scenarios/seeder/chainsaw-test.yaml`. Update both test locations if you change the fixture.
+
 **lightwalletd**
 
 - Its RPCs answer from Zebra while its own block cache is still filling. A successful wallet call does not prove indexing, so use the `step.sh cache` check for that.
@@ -141,6 +146,7 @@ mise run e2e -- gateway-lightwalletd   # one scenario
 mise run e2e -- --keep                 # keep the cluster to debug
 mise run e2e -- --network testnet      # public Testnet from the ZF snapshot
 mise run e2e -- --network private private-network
+mise run e2e -- seeder                 # offline DNS protocol smoke check
 mise exec -- helm lint charts/zcash-stack
 ```
 

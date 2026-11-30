@@ -298,9 +298,44 @@ block_range() {
   grpc known GetBlockRange "$request" | jq -cs 'map(.height | tonumber)'
 }
 
+seeder_client() {
+  kubectl -n "$NAMESPACE" --request-timeout=15s exec dns-client -c client -- "$@"
+}
+
+seeder_health() {
+  seeder_client curl -fsS -m 5 -o /dev/null -w '%{http_code}\n' \
+    "http://dns-seeder-0.dns-seeder-headless.$NAMESPACE.svc:8080/health"
+}
+
+seeder_dig() {
+  seeder_client dig "@dns-seeder.$NAMESPACE.svc" -p 53 +time=3 +tries=2 +norecurse \
+    +noall +comments +answer "$@" |
+    awk '
+      /^;; ->>HEADER<<-/ { split($6, code, ","); status = code[1] }
+      /^;; flags:/ {
+        authority = ""
+        for (i = 3; i <= NF; i++) if ($i ~ /^aa;?$/ && status == "NOERROR") authority = " aa"
+        print status authority
+      }
+      /^[^;[:space:]]/ { $1 = $1; print }
+    '
+}
+
+seeder_dns() {
+  local transport=(+notcp +ignore)
+  if [[ "$1" == tcp ]]; then
+    transport=(+tcp)
+  fi
+  seeder_dig "${transport[@]}" seed.example.com. SOA
+  seeder_dig "${transport[@]}" seed.example.com. NS
+  seeder_dig "${transport[@]}" outside.example.com. SOA
+}
+
 case "${1:-}" in
   install) install gateway ;;
   install-direct) install direct ;;
+  seeder-health) retry 180 seeder_health ;;
+  seeder-dns) seeder_dns "$2" ;;
   uninstall)
     # Chainsaw skips its own deletion but still calls explicit cleanup scripts.
     if [[ "${E2E_KEEP:-false}" != true ]]; then

@@ -563,6 +563,7 @@ mise run e2e -- gateway-lightwalletd         # one scenario
 mise run e2e -- --keep                       # retain the cluster and scenario resources
 mise run e2e -- --network testnet            # restore and sync public Testnet
 mise run e2e -- --network private private-network
+mise run e2e -- seeder                      # Zeeder HTTP and DNS smoke check
 ```
 
 You can run `charts/zcash-stack/e2e/run.sh` with the same arguments when the tools
@@ -634,6 +635,10 @@ command-line order. If you interrupt an existing-context run, copy the printed
   and the mined tip, and agree on a new block after one node is replaced. The
   replacement keeps the same volume claim and loads the previous tip from disk.
   This scenario skips Gateway and lightwalletd.
+- **Seeder** checks Zeeder's `/health` endpoint and a ClusterIP Service from a
+  client pod. It checks authoritative SOA and NS records and an out-of-zone
+  `REFUSED` response over both UDP and TCP. The scenario disables the
+  peer-based readiness probe so it works with an empty peer cache.
 
 lightwalletd builds its own block cache from genesis in the background. Its RPCs
 can serve chain data from Zebra while the cache fills. The suite checks for

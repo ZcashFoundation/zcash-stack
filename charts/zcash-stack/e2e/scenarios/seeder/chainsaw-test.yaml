@@ -1,0 +1,64 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: seeder
+spec:
+  steps:
+    - name: seeder-live
+      timeouts: {exec: 3m}
+      try:
+        - script:
+            timeout: 1m
+            content: exec ../../step.sh install-direct
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Service
+              metadata: {name: dns-seeder}
+              spec:
+                type: ClusterIP
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: dns-client}
+              spec:
+                automountServiceAccountToken: false
+                containers:
+                  - name: client
+                    image: nicolaka/netshoot:v0.14@sha256:7f08c4aff13ff61a35d30e30c5c1ea8396eac6ab4ce19fd02d5a4b3b5d0d09a2
+                    command: ["sleep", "3600"]
+        - wait:
+            apiVersion: v1
+            kind: Pod
+            name: dns-client
+            for:
+              condition:
+                name: Ready
+                value: "True"
+        - script:
+            timeout: 4m
+            content: exec ../../step.sh seeder-health
+            check:
+              ($error): null
+              (trim_space($stdout)): "200"
+      cleanup:
+        - script:
+            timeout: 3m
+            content: exec ../../step.sh uninstall
+
+    - name: authoritative-dns-over-udp-and-tcp
+      try:
+        - script:
+            content: exec ../../step.sh seeder-dns udp
+            check: &dns
+              ($error): null
+              (trim_space($stdout)): |-
+                NOERROR aa
+                seed.example.com. 300 IN SOA ns.example.com. hostmaster.seed.example.com. 1 3600 600 86400 300
+                NOERROR aa
+                seed.example.com. 300 IN NS ns.example.com.
+                REFUSED
+        - script:
+            content: exec ../../step.sh seeder-dns tcp
+            check: *dns
