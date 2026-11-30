@@ -1,0 +1,8 @@
+zebra:
+  enabled: true
+  # run.sh installs the CSI hostpath driver and this StorageClass for this scenario.
+  storageClassName: csi-hostpath-sc
+lightwalletd:
+  enabled: false
+gatewayApi:
+  enabled: false

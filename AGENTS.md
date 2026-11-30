@@ -33,7 +33,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 | `charts/zcash-stack/templates/<workload>-<kind>.yaml` | A workload's resources. Shared files: `gateway-routes.yaml` (all Gateway API routes), `poddisruptionbudget.yaml` (all PDBs), and `*-noderead-rbac.yaml` (several RBAC objects each). |
 | `charts/zcash-stack/templates/_helpers.tpl`, `_zinder.tpl` | Shared `zcash-stack.*` helpers: `scheduling`, `pdb`, `topologySpread`, `pvcRetention`, `pvcDataSource`, `restoreInitContainer`, `podSecurityContext`, `imagePullSecrets`, and the Zinder helpers. |
 | `charts/zcash-stack/tests/` | helm-unittest suites named `<area>_test.yaml`, with shared fixtures in `tests/values/`. |
-| `charts/zcash-stack/e2e/` | `run.sh` prepares the cluster, `step.sh` holds client actions, `chainsaw.yaml` configures Chainsaw, `scenarios/<name>/` holds `values.yaml` and `chainsaw-test.yaml`, `networks/<name>.yaml` holds network values, and `edge/gateway.yaml` is the kind Gateway. |
+| `charts/zcash-stack/e2e/` | `run.sh` prepares the cluster, `step.sh` holds client actions, `chainsaw.yaml` configures Chainsaw, `scenarios/<name>/` holds `values.yaml` and `chainsaw-test.yaml`, `networks/<name>.yaml` holds network values, `steps/<name>.yaml` holds step templates that scenarios share, and `edge/gateway.yaml` is the kind Gateway. |
 | `charts/zcash-stack/examples/` | Files the chart README uses that ship in the package, such as the private Testnet example, its seeder example, and the genesis block. |
 | `examples/` | Deployment values and StorageClasses for users to copy. |
 
@@ -43,6 +43,7 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - Only `lightwalletd` is enabled by default, and its `init-rpc` waits forever for `rpcService: zebra`. Every values file and test sets `enabled` explicitly for each workload it wants.
 - Zinder ports are defined in `zcash-stack.zinderPorts` and repeated as literals in `gateway-routes.yaml`. Change both together.
 - Put each new scenario under `e2e/scenarios/` and select it by directory name. Default scenarios and startup budgets are set by network in `run.sh`. Add network values in `e2e/networks/`. Define a snapshot source, RPC port, cache path, or block progression only when the network needs one.
+- `snapshot-clone` and `state-job` share `e2e/steps/state-job.yaml`. `state-job` is the only scenario that creates a cluster-scoped object on an existing cluster: one `VolumeSnapshotContent` per run, named and labeled with the run ID, with `deletionPolicy: Retain`. The template deletes it, and `run.sh` prints its cleanup command after an interrupt. Never import with `Delete`, because deleting the import would then delete the caller's snapshot. `snapshot-clone` installs the snapshot controller and the CSI hostpath driver only on its own kind cluster.
 - `zebra-follows-tip` and `lightwalletd-follows-zebra` are read-only. They observe an existing release through `--context NAME --namespace NAME` and have no `values.yaml`. Keep install, cleanup, `apply`, delete, and scale operations out of them, because they run against long-lived releases. Give each of their asserts its own `timeout:`, because the Testnet startup budget is 75 minutes. Mainnet exists only for them and has no network values file.
 
 ## Which primitive to use
@@ -84,6 +85,8 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - The e2e Regtest network sets `zebra.testnet: true` for the ports, `ZEBRA_NETWORK__NETWORK: Regtest`, `ZEBRA_HEALTH__MIN_CONNECTED_PEERS: "0"`, and `enforceOnTestnet: false`. Without the last two, a peerless node fails its health check and an idle chain never reports Ready.
 - Zebra RPC has no authentication by default. Keep it on ClusterIP Services and never route it through a Gateway or LoadBalancer.
 - The chart sets `command:` on Zebra, which bypasses the image entrypoint's `setpriv` privilege drop. Zebra runs as root unless `zebra.rpc.enableCookieAuth` is true, so any new command override or wrapper must set `runAsUser` explicitly.
+- A Service named `zebra` gives every pod in its namespace `ZEBRA_*` service-link variables, and Zebra rejects them as unknown config. Set `enableServiceLinks: false` on any pod that runs `zebrad`, as the chart and the `state-job` template do.
+- `ZEBRA_STATE__DEBUG_STOP_AT_HEIGHT` makes `zebrad` exit 0 when the finalized tip is at or above that height as the state opens. Zebra finalizes a block once 1,000 blocks follow it (`MAX_BLOCK_REORG_HEIGHT`), so `snapshot-clone` mines 1,010 blocks and stops at 10. Change both together.
 
 **Zeeder**
 
@@ -133,6 +136,19 @@ Standing rules for coding agents in this repository. Each rule states the reason
 - Chainsaw reuses an existing namespace without applying the run label. Keep the `owned_namespace` check in `step.sh` before every install, label, and uninstall.
 - `--namespace NAME` runs every test in that existing namespace, and Chainsaw neither labels nor deletes it. `run.sh` passes it only for the read-only scenarios.
 - Chainsaw has no signal handling. `run.sh` owns the process group, the interrupt traps, and the cleanup command it prints.
+- A step runs a template with `use: {template: ../../steps/NAME.yaml, with: {bindings: [...]}}`, and the path is relative to the test file. Template bindings resolve before `with`, so they are defaults that cannot read the inputs. A `with` value that resolves to null still replaces the default.
+- Bindings resolve when their step starts, so `x_k8s_get($client, ...)` in a binding can read an object that an earlier step created.
+- Chainsaw deletes what `create` and `apply` made only when the test ends. A template that must free objects before the next step deletes them at the end of its `try`.
+- An expression error stops an `assert` at once instead of retrying it. Guard fields that can be missing, as in ``length(conditions[?...] || `[]`)``.
+- An operation's `timeout:` is a literal and cannot be an expression.
+- JMESPath has no array concatenation. Flatten a list of lists instead, as in `[[{...}], $env][]`.
+
+**CSI snapshots and Jobs**
+
+- `run.sh` pins the external-snapshotter and CSI hostpath driver releases. Keep `CSI_SNAPSHOTTER_VERSION` equal to the hostpath release's `csi-snapshotter` sidecar. The hostpath `deploy.sh` creates the `csi-hostpath-snapclass` VolumeSnapshotClass, and `run.sh` applies the release's `examples/csi-storageclass.yaml`.
+- The hostpath driver snapshots a volume by copying its files, so stop the writer first. Only a cluster run with block storage can show that a snapshot of a running node opens.
+- A VolumeSnapshot is namespaced. A clone from another namespace needs a pre-provisioned VolumeSnapshotContent with the source's handle, as `state-job.yaml` creates.
+- A Job that passes `activeDeadlineSeconds` loses its pod and log, so `step.sh state-log` saves no log in that case.
 
 **Envoy Gateway and kind**
 
@@ -156,13 +172,15 @@ mise run e2e -- --keep                 # keep the cluster to debug
 mise run e2e -- --network testnet      # public Testnet from the ZF snapshot
 mise run e2e -- --network private private-network
 mise run e2e -- seeder                 # offline DNS protocol smoke check
+mise run e2e -- snapshot-clone         # Jobs on clones of a CSI hostpath snapshot
 mise run e2e -- --context NAME --namespace NS --network testnet zebra-follows-tip lightwalletd-follows-zebra
+mise run e2e -- --context NAME --state-job FILE state-job
 mise exec -- helm lint charts/zcash-stack
 ```
 
 - Chart PRs run the unit and Regtest tiers on standard GitHub runners. Testnet runs only by manual dispatch of **Chart tests** with `testnet`, in the ZcashFoundation repository, on the larger runner. That dispatch keeps the Testnet release and runs `zebra-follows-tip` against it. It skips `lightwalletd-follows-zebra`, because that release's lightwalletd is still building its cache from genesis.
 - The kind tier needs Docker. Against a real cluster, use `--context NAME --values FILE`. `run.sh` refuses `--edge` there, so it never replaces a shared Gateway.
-- After an interrupted `--context` run, delete only the namespaces with the printed `zcash-stack-e2e/run=<id>` label. Never sweep `chainsaw-*` namespaces or `e2e` releases on a shared cluster, because other runs use the same names.
+- After an interrupted `--context` run, delete only the namespaces, and after `state-job` the VolumeSnapshotContents, with the printed `zcash-stack-e2e/run=<id>` label. Never sweep `chainsaw-*` namespaces or `e2e` releases on a shared cluster, because other runs use the same names.
 - Report evidence as the command, the revision, and the result. Name the tier that ran. A kind pass does not prove Autopilot admission, cloud storage, load balancers, or DNS.
 - For an additive value, render the defaults before and after with `helm template` and confirm the output is byte-identical.
 - Run `mise run lint` after changing `run.sh` or `step.sh`. It runs the pinned ShellCheck, and chart PRs run it too. Add a new script to that task.

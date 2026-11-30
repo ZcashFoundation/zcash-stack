@@ -4,10 +4,14 @@ set -euo pipefail
 E2E_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KIND_NODE_IMAGE="${E2E_KIND_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}"
 ENVOY_GATEWAY_VERSION="${E2E_ENVOY_GATEWAY_VERSION:-v1.10.0}"
+# The hostpath driver's csi-snapshotter sidecar comes from the same external-snapshotter release.
+CSI_SNAPSHOTTER_VERSION="${E2E_CSI_SNAPSHOTTER_VERSION:-v8.7.0}"
+CSI_HOSTPATH_VERSION="${E2E_CSI_HOSTPATH_VERSION:-v1.19.0}"
 network=regtest
 context=
 namespace=
 edge=
+state_job=
 keep=false
 scenarios=()
 overrides=()
@@ -16,7 +20,7 @@ fail() { printf 'E2E preparation failed: %s\n' "$*" >&2; exit 2; }
 
 while (($#)); do
   case "$1" in
-    --network|--context|--namespace|--edge|--values)
+    --network|--context|--namespace|--edge|--values|--state-job)
       (($# >= 2)) && [[ -n "$2" && "$2" != -* ]] || fail "$1 requires an argument"
       case "$1" in
         --network) network="$2" ;;
@@ -27,11 +31,15 @@ while (($#)); do
           [[ -f "$2" ]] || fail "values file does not exist: $2"
           overrides+=("$(cd "$(dirname "$2")" && pwd)/$(basename "$2")")
           ;;
+        --state-job)
+          [[ -f "$2" ]] || fail "state Job file does not exist: $2"
+          state_job="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+          ;;
       esac
       shift 2 ;;
     --keep) keep=true; shift ;;
     -h|--help)
-      printf 'Usage: %s [--network regtest|testnet|private|mainnet] [--context NAME [--namespace NAME]]\n       [--edge FILE] [--values FILE]... [--keep] [SCENARIO]...\n' "$0"
+      printf 'Usage: %s [--network regtest|testnet|private|mainnet] [--context NAME [--namespace NAME]]\n       [--edge FILE] [--values FILE]... [--state-job FILE] [--keep] [SCENARIO]...\n' "$0"
       exit 0 ;;
     --) shift; scenarios+=("$@"); break ;;
     -*) fail "unknown option: $1" ;;
@@ -59,6 +67,8 @@ fi
 dirs=()
 needs_gateway=false
 needs_grpcurl=false
+needs_snapshots=false
+needs_state_job=false
 for scenario in "${scenarios[@]}"; do
   [[ "$scenario" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "invalid scenario name: $scenario"
   dir="$E2E_DIR/scenarios/$scenario"
@@ -74,6 +84,10 @@ for scenario in "${scenarios[@]}"; do
     zebra-follows-tip:*|lightwalletd-follows-zebra:*) fail "$scenario requires --network testnet or mainnet" ;;
     private-network:private) ;;
     private-network:*) fail "private-network requires --network private" ;;
+    snapshot-clone:regtest) needs_snapshots=true ;;
+    snapshot-clone:*) fail "snapshot-clone mines a Regtest chain; omit --network" ;;
+    state-job:regtest) needs_state_job=true ;;
+    state-job:*) fail "the state-job scenario takes its network from --state-job; omit --network" ;;
     *:private) fail "--network private requires the private-network scenario" ;;
     seeder:testnet) fail "the seeder scenario does not use a network; omit --network" ;;
     gateway-lightwalletd:*) needs_gateway=true needs_grpcurl=true ;;
@@ -85,6 +99,12 @@ done
 if [[ -n "$edge" ]] && ! "$needs_gateway"; then
   fail "--edge requires the gateway-lightwalletd scenario"
 fi
+if "$needs_state_job"; then
+  [[ -n "$context" ]] || fail "state-job clones a snapshot on an existing cluster; pass --context"
+  [[ -n "$state_job" ]] || fail "state-job requires --state-job FILE"
+elif [[ -n "$state_job" ]]; then
+  fail "--state-job requires the state-job scenario"
+fi
 
 tools=(chainsaw helm kubectl jq)
 if "$needs_grpcurl"; then
@@ -92,6 +112,9 @@ if "$needs_grpcurl"; then
 fi
 if [[ -n "$context" ]]; then
   [[ -z "$edge" ]] || fail "--edge installs a Gateway and requires a disposable cluster"
+  if "$needs_snapshots"; then
+    fail "snapshot-clone installs a CSI driver and requires a disposable cluster; omit --context"
+  fi
   if "$needs_gateway"; then
     (("${#overrides[@]}" > 0)) || fail "--context requires --values with the route attachment"
   fi
@@ -101,6 +124,10 @@ else
     tools+=(openssl)
     edge="${edge:-$E2E_DIR/edge/gateway.yaml}"
     [[ -f "$edge" ]] || fail "Gateway manifest does not exist: $edge"
+  fi
+  if "$needs_snapshots"; then
+    # The hostpath driver's deploy script downloads its sidecars' RBAC rules with curl.
+    tools+=(git curl)
   fi
 fi
 [[ "$network" != testnet || -n "$namespace" ]] || tools+=(curl)
@@ -142,6 +169,11 @@ interrupt() {
   if [[ -n "$context" && -z "$namespace" && -n "$chainsaw_pid" ]]; then
     printf 'Clean up this run on context %s with:\n  kubectl --context %q delete namespace -l %q\n' \
       "$context" "$context" "zcash-stack-e2e/run=$E2E_RUN_ID" >&2
+    # Imported snapshots are cluster-scoped and outlive the namespaces. They retain the source snapshot.
+    if "$needs_state_job"; then
+      printf '  kubectl --context %q delete volumesnapshotcontent -l %q\n' \
+        "$context" "zcash-stack-e2e/run=$E2E_RUN_ID" >&2
+    fi
   fi
   exit "$1"
 }
@@ -205,6 +237,33 @@ prepare_edge() {
   rm "$work/tls.key" "$work/listener.crt" "$work/openssl.log"
 }
 
+# Fetch only the named directories of a release tag.
+sparse_clone() {
+  local url=$1 version=$2 dir=$3
+  shift 3
+  git -c advice.detachedHead=false clone --quiet --depth 1 --filter=blob:none --sparse \
+    --branch "$version" "$url" "$dir"
+  git -C "$dir" sparse-checkout set "$@"
+}
+
+# kind's default storage has no snapshots. The CSI hostpath driver adds them by copying
+# the volume's files, so a scenario stops the writer before it takes a snapshot.
+prepare_snapshots() {
+  local snapshotter="$work/external-snapshotter" hostpath="$work/csi-driver-host-path"
+  sparse_clone https://github.com/kubernetes-csi/external-snapshotter "$CSI_SNAPSHOTTER_VERSION" "$snapshotter" \
+    client/config/crd deploy/kubernetes/snapshot-controller
+  kubectl apply -k "$snapshotter/client/config/crd"
+  kubectl wait --for condition=Established --timeout 1m crd/volumesnapshotclasses.snapshot.storage.k8s.io \
+    crd/volumesnapshotcontents.snapshot.storage.k8s.io crd/volumesnapshots.snapshot.storage.k8s.io
+  kubectl apply -k "$snapshotter/deploy/kubernetes/snapshot-controller"
+  kubectl -n kube-system rollout status deployment/snapshot-controller --timeout 3m
+  sparse_clone https://github.com/kubernetes-csi/csi-driver-host-path "$CSI_HOSTPATH_VERSION" "$hostpath" \
+    deploy examples
+  # Also creates the csi-hostpath-snapclass VolumeSnapshotClass.
+  "$hostpath/deploy/kubernetes-latest/deploy.sh"
+  kubectl apply -f "$hostpath/examples/csi-storageclass.yaml"
+}
+
 unset E2E_EDGE
 if [[ -n "$context" ]]; then
   if [[ -n "${E2E_CA_FILE:-}" ]]; then
@@ -231,6 +290,9 @@ else
   if "$needs_gateway"; then
     prepare_edge
   fi
+  if "$needs_snapshots"; then
+    prepare_snapshots
+  fi
 fi
 
 report_dir="$E2E_DIR/reports"
@@ -240,6 +302,8 @@ chainsaw_args=(--config "$E2E_DIR/chainsaw.yaml" --no-color --assert-timeout "$s
 if "$keep"; then
   chainsaw_args+=(--skip-delete)
 fi
+# The state-job scenario reads the Job's inputs from $values.stateJob.
+[[ -z "$state_job" ]] || chainsaw_args+=(--values "$state_job")
 # Chainsaw runs in an existing namespace without labeling or deleting it.
 [[ -z "$namespace" ]] || chainsaw_args+=(--namespace "$namespace")
 printf 'JUnit report: %s/%s.xml\n' "$report_dir" "$E2E_RUN_ID"

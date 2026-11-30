@@ -1,0 +1,114 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: snapshot-clone
+spec:
+  steps:
+    - name: source-chain
+      try:
+        - script:
+            timeout: 1m
+            content: exec ../../step.sh install-direct
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: zebra-0}
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+        - description: >-
+            Zebra finalizes a block once 1,000 blocks follow it, so 1,010 blocks
+            finalize height 10.
+          script:
+            timeout: 2m
+            content: exec ../../step.sh advance 1010 0
+      cleanup:
+        - script:
+            timeout: 3m
+            content: exec ../../step.sh uninstall
+
+    # The hostpath driver copies files, so its snapshot of a running node would not be
+    # crash-consistent.
+    - name: source-snapshot
+      try:
+        - script:
+            content: kubectl -n "$NAMESPACE" scale statefulset zebra --replicas=0
+        - error:
+            timeout: 2m
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata: {name: zebra-0}
+        - create:
+            resource:
+              apiVersion: snapshot.storage.k8s.io/v1
+              kind: VolumeSnapshot
+              metadata: {name: source}
+              spec:
+                volumeSnapshotClassName: csi-hostpath-snapclass
+                source:
+                  persistentVolumeClaimName: zebra-data-zebra-0
+        - assert:
+            timeout: 2m
+            resource:
+              apiVersion: snapshot.storage.k8s.io/v1
+              kind: VolumeSnapshot
+              metadata: {name: source}
+              status:
+                readyToUse: true
+
+    # Zebra exits 0 when its finalized tip is at or above the stop height as the state
+    # opens. On an empty claim it commits only genesis, waits for peers that never
+    # come, and the Job reaches its deadline.
+    - name: clone-a
+      use:
+        template: ../../steps/state-job.yaml
+        with:
+          bindings:
+            - name: name
+              value: clone-a
+            - &snapshot
+              name: snapshot
+              value: (join('/', [$namespace, 'source']))
+            - &storageClass
+              name: storageClass
+              value: csi-hostpath-sc
+            - &image
+              name: image
+              value: (x_k8s_get($client, 'apps/v1', 'StatefulSet', $namespace, 'zebra').spec.template.spec.containers[?name == 'zebra'] | [0].image)
+            - &args
+              name: args
+              value: [zebrad, start]
+            - &env
+              name: env
+              value:
+                - name: ZEBRA_NETWORK__NETWORK
+                  value: Regtest
+                - name: ZEBRA_STATE__DEBUG_STOP_AT_HEIGHT
+                  value: "10"
+            - &resources
+              name: resources
+              value:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+            - &deadline
+              name: deadlineSeconds
+              value: 180
+
+    # The second import passes only if deleting the first one kept the source snapshot.
+    - name: clone-b
+      use:
+        template: ../../steps/state-job.yaml
+        with:
+          bindings:
+            - name: name
+              value: clone-b
+            - *snapshot
+            - *storageClass
+            - *image
+            - *args
+            - *env
+            - *resources
+            - *deadline

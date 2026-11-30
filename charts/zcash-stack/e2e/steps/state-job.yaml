@@ -1,0 +1,175 @@
+# Runs one container as a Job on a clone of a ready VolumeSnapshot, then deletes the
+# Job, its claim, and the imported snapshot.
+#
+# Required bindings: name (of the Job, claim, and VolumeSnapshot), snapshot
+# (NAMESPACE/NAME), storageClass (provisions with the snapshot's driver), image, and
+# deadlineSeconds (the Job's activeDeadlineSeconds, under the 4h wait below). The
+# optional bindings are listed with their defaults. mountPath also sets
+# ZEBRA_STATE__CACHE_DIR, so the two cannot differ.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: StepTemplate
+metadata:
+  name: state-job
+spec:
+  bindings:
+    # Empty runs the image's default command.
+    - name: args
+      value: []
+    - name: env
+      value: []
+    - name: resources
+      value: {}
+    - name: mountPath
+      value: /home/zebra/.cache/zebra
+  try:
+    - description: The source snapshot is ready, and the StorageClass can restore it.
+      script:
+        env:
+          - name: SNAPSHOT
+            value: ($snapshot)
+          - name: STORAGE_CLASS
+            value: ($storageClass)
+        content: exec ../../step.sh snapshot-source "$SNAPSHOT" "$STORAGE_CLASS"
+        outputs:
+          - name: source
+            value: (json_parse($stdout))
+    # A VolumeSnapshot is namespaced, so a pre-provisioned content imports the source's
+    # handle into this namespace. Retain keeps the source snapshot when the import is deleted.
+    - create:
+        resource:
+          apiVersion: snapshot.storage.k8s.io/v1
+          kind: VolumeSnapshotContent
+          metadata:
+            name: (join('-', ['zcash-stack-e2e', to_lower($values.runId), $name]))
+            labels:
+              zcash-stack-e2e/run: ($values.runId)
+          spec:
+            deletionPolicy: Retain
+            driver: ($source.driver)
+            source:
+              snapshotHandle: ($source.snapshotHandle)
+            sourceVolumeMode: ($source.sourceVolumeMode)
+            volumeSnapshotClassName: ($source.volumeSnapshotClassName)
+            volumeSnapshotRef:
+              name: ($name)
+              namespace: ($namespace)
+    - create:
+        resource:
+          apiVersion: snapshot.storage.k8s.io/v1
+          kind: VolumeSnapshot
+          metadata:
+            name: ($name)
+          spec:
+            volumeSnapshotClassName: ($source.volumeSnapshotClassName)
+            source:
+              volumeSnapshotContentName: (join('-', ['zcash-stack-e2e', to_lower($values.runId), $name]))
+    - create:
+        resource:
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: ($name)
+          spec:
+            accessModes: [ReadWriteOnce]
+            storageClassName: ($storageClass)
+            resources:
+              requests:
+                storage: ($source.restoreSize)
+            dataSource:
+              apiGroup: snapshot.storage.k8s.io
+              kind: VolumeSnapshot
+              name: ($name)
+    - create:
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: ($name)
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: ($deadlineSeconds)
+            template:
+              metadata:
+                # The suite's failure collection prints the logs of pods with an app label.
+                labels:
+                  app: ($name)
+              spec:
+                restartPolicy: Never
+                automountServiceAccountToken: false
+                # A Service named zebra adds ZEBRA_* variables that Zebra rejects as config.
+                enableServiceLinks: false
+                # No fsGroup: changing the group walks the whole volume before the container starts.
+                securityContext:
+                  seccompProfile:
+                    type: RuntimeDefault
+                containers:
+                  - name: state
+                    image: ($image)
+                    args: ($args)
+                    env: "([[{name: 'ZEBRA_STATE__CACHE_DIR', value: $mountPath}], $env][])"
+                    resources: ($resources)
+                    # The Zebra image's entrypoint chowns the state as root, then drops to its own user.
+                    securityContext:
+                      runAsUser: 0
+                      allowPrivilegeEscalation: false
+                      capabilities:
+                        drop: [NET_RAW]
+                    volumeMounts:
+                      - name: state
+                        mountPath: ($mountPath)
+                volumes:
+                  - name: state
+                    persistentVolumeClaim:
+                      claimName: ($name)
+    - description: The Job finishes. Its deadline ends a run that never finishes.
+      assert:
+        timeout: 4h
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: ($name)
+          status:
+            (length(conditions[?(type == 'Complete' || type == 'Failed') && status == 'True'] || `[]`) > `0`): true
+    - script:
+        timeout: 2m
+        env:
+          - name: JOB
+            value: ($name)
+        content: exec ../../step.sh state-log "$JOB"
+    - description: The container exited 0.
+      assert:
+        timeout: 10s
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: ($name)
+          status:
+            succeeded: 1
+    # Delete in dependency order, so a later step can import the same source again.
+    - delete:
+        timeout: 2m
+        deletionPropagationPolicy: Foreground
+        ref:
+          apiVersion: batch/v1
+          kind: Job
+          name: ($name)
+    - delete:
+        timeout: 2m
+        ref:
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          name: ($name)
+    - delete:
+        timeout: 2m
+        ref:
+          apiVersion: snapshot.storage.k8s.io/v1
+          kind: VolumeSnapshot
+          name: ($name)
+    - delete:
+        timeout: 2m
+        ref:
+          apiVersion: snapshot.storage.k8s.io/v1
+          kind: VolumeSnapshotContent
+          name: (join('-', ['zcash-stack-e2e', to_lower($values.runId), $name]))

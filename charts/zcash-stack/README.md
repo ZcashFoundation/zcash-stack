@@ -588,8 +588,9 @@ that is publicly delegated, which would publish those private addresses.
 ## Chart tests
 
 Run these commands from the repository root. Install [mise](https://mise.jdx.dev/),
-Docker for kind runs, OpenSSL for the Gateway scenario, and curl for public
-Testnet. Install the pinned tools once.
+Docker for kind runs, OpenSSL for the Gateway scenario, curl for public
+Testnet, and git and curl for the snapshot clone scenario. Install the pinned
+tools once.
 
 ```bash
 mise trust
@@ -604,7 +605,9 @@ mise run e2e -- --keep                       # retain the cluster and scenario r
 mise run e2e -- --network testnet            # restore and sync public Testnet
 mise run e2e -- --network private private-network
 mise run e2e -- seeder                      # Zeeder HTTP and DNS smoke check
+mise run e2e -- snapshot-clone              # Jobs on clones of a CSI snapshot
 mise run e2e -- --context NAME --namespace NAMESPACE --network testnet zebra-follows-tip
+mise run e2e -- --context NAME --state-job FILE state-job
 ```
 
 You can run `charts/zcash-stack/e2e/run.sh` with the same arguments when the tools
@@ -698,6 +701,115 @@ The read-only scenarios need these permissions in the release's namespace:
 - Read the namespace, pods, Services, and events.
 - Use `pods/exec`, `pods/portforward`, and `pods/log`.
 
+### Jobs on cloned state
+
+The `state-job` scenario runs one container as a Kubernetes Job on a clone of
+an existing VolumeSnapshot, such as a snapshot of a synced Zebra volume. It
+only reads the source snapshot, which can be in any namespace. Pass the
+cluster's context and a file with the Job's inputs:
+
+```bash
+mise run e2e -- --context NAME --state-job rpc-get-block.yaml state-job
+```
+
+This file runs Zebra's `stateful::rpc::rpc_get_block_from_cached_state` test
+on a snapshot of a synced Mainnet node. It uses Zebra's `tests` image with the
+image's default command, the `ci-stateful` nextest profile, and a filter for
+that one test, as Zebra's CI does:
+
+```yaml
+stateJob:
+  snapshot: zebra-mainnet/zebra-tip   # NAMESPACE/NAME of a ready VolumeSnapshot
+  storageClass: standard-rwo          # provisions with the snapshot's CSI driver
+  image: registry.example.com/zebra-tests@sha256:<64 hex digits>
+  env:
+    - {name: ZEBRA_NETWORK__NETWORK, value: Mainnet}
+    - {name: NEXTEST_PROFILE, value: ci-stateful}
+    - {name: NEXTEST_FILTER, value: "test(=stateful::rpc::rpc_get_block_from_cached_state)"}
+    - {name: RUST_LOG, value: info}
+    - {name: RUST_BACKTRACE, value: "1"}
+    - {name: RUST_LIB_BACKTRACE, value: "1"}
+  resources:
+    requests: {cpu: "4", memory: 16Gi, ephemeral-storage: 10Gi}
+    limits: {memory: 16Gi}
+  deadlineSeconds: 9000
+```
+
+`snapshot`, `storageClass`, `image`, `env`, and `deadlineSeconds` are required.
+`args` and `resources` are optional. Without `args`, the image's default
+command runs. `deadlineSeconds` is the Job's `activeDeadlineSeconds`. Keep it
+under 4 hours, which is how long the runner waits for the Job. The example's
+9,000 seconds cover the test's 120-minute nextest limit, the image pull, and
+the entrypoint's ownership change. Do not set `FEATURES` for the `tests` image,
+because a value other than the image's makes cargo rebuild the tests.
+
+The runner does these steps:
+
+1. It checks that the snapshot is ready to use, that the StorageClass
+   provisions with the snapshot's CSI driver, and that the StorageClass
+   deletes volumes when their claims are deleted. A class that retains volumes
+   would leave a full-size disk behind after every run.
+2. It imports the snapshot into the run's namespace through a cluster-scoped
+   VolumeSnapshotContent named `zcash-stack-e2e-<run>-state-job`, labeled
+   `zcash-stack-e2e/run=<run>`, with `deletionPolicy: Retain`.
+3. It restores a claim of the snapshot's restore size and runs the Job with
+   the claim mounted at `/home/zebra/.cache/zebra`. It sets
+   `ZEBRA_STATE__CACHE_DIR` to that path. The container runs as root with no
+   `fsGroup`, so the Zebra image's entrypoint changes the state's owner and
+   drops to its own user, as it does under Docker.
+4. When the Job completes or fails, the runner saves the pod log to
+   `charts/zcash-stack/e2e/reports/<run>-state-job.log` and passes only if the
+   Job succeeded. A Job that passes its deadline loses its pod, so that run
+   has no log.
+5. It deletes the Job, the claim, and the import. Because the import retains
+   the snapshot, deleting it never deletes the source.
+
+If you interrupt the run, delete its namespaces and then its imports with the
+two printed commands. The second is
+`kubectl --context … delete volumesnapshotcontent -l zcash-stack-e2e/run=…`.
+
+The cluster needs a snapshot-capable CSI driver with a VolumeSnapshotClass,
+and nodes that can pull the image. Besides the namespace permissions above,
+the suite needs these permissions:
+
+- Read VolumeSnapshots in the source namespace, and read StorageClasses.
+- Create, read, and delete VolumeSnapshotContents.
+- In the run's namespace, create, read, and delete VolumeSnapshots,
+  PersistentVolumeClaims, and Jobs, and read pods and `pods/log`.
+
+To prepare a Zebra source snapshot:
+
+1. Install the chart with Zebra on a snapshot-capable StorageClass, and
+   restore its state as [Resumable snapshot restore](#resumable-snapshot-restore)
+   describes. Leave room for the archive and the extracted state. A Mainnet
+   restore takes more than an hour.
+2. Snapshot the claim once the node is synced:
+
+   ```yaml
+   apiVersion: snapshot.storage.k8s.io/v1
+   kind: VolumeSnapshot
+   metadata:
+     name: zebra-tip
+     namespace: zebra-mainnet
+   spec:
+     volumeSnapshotClassName: <class for the claim's CSI driver>
+     source:
+       persistentVolumeClaimName: zebra-data-zebra-0
+   ```
+
+3. Build the test image from a Zebra checkout with
+   `docker build --target tests -f docker/Dockerfile .`, and push it to a
+   registry your nodes can pull from.
+
+Every later run clones the snapshot in minutes. Zebra commits each block in
+one RocksDB write batch with its write-ahead log on, so a crash-consistent
+snapshot of a running node opens at a consistent block. Most cloud block
+storage snapshots are crash-consistent. A driver that copies files, such as
+the CSI hostpath driver, is not, so stop Zebra before you snapshot its claim
+with one. The test image's Zebra must use the snapshot's database major
+version, or the previous one when Zebra can upgrade it. Otherwise Zebra starts
+an empty database and the test fails.
+
 ### Test tiers
 
 - **Unit** checks Helm rendering offline.
@@ -733,6 +845,17 @@ The read-only scenarios need these permissions in the release's namespace:
   client pod. It checks authoritative SOA and NS records and an out-of-zone
   `REFUSED` response over both UDP and TCP. The scenario disables the
   peer-based readiness probe so it works with an empty peer cache.
+- **Snapshot clone** runs the [`state-job`](#jobs-on-cloned-state) steps on
+  kind. The runner installs the Kubernetes snapshot controller and the CSI
+  hostpath driver. The scenario mines 1,010 Regtest blocks, which makes Zebra
+  finalize height 10, stops Zebra, and snapshots its claim. It then runs a Job
+  on a clone of that snapshot twice. Each Job starts `zebrad` with
+  `ZEBRA_STATE__DEBUG_STOP_AT_HEIGHT=10`, and Zebra exits 0 only when the
+  state it opens already holds height 10. On an empty volume, Zebra holds only
+  genesis and waits for peers, so the Job reaches its deadline and fails. The
+  second Job passes only if deleting the first Job's import kept the source
+  snapshot. The hostpath driver copies files, so this tier checks the Job,
+  claim, and import mechanics, not snapshots of a running node.
 
 lightwalletd builds its own block cache from genesis in the background. Its RPCs
 can serve chain data from Zebra while the cache fills. The suite checks for
@@ -749,7 +872,9 @@ as an example for Helm installation and cleanup, Kubernetes assertions, and
 client calls. Select a scenario by passing its directory name to
 `mise run e2e --`. Add network settings in `e2e/networks/` and set the default
 scenario and startup budget in `e2e/run.sh`. Networks can reuse the existing
-Zebra RPC and block-progression helpers in `e2e/step.sh`.
+Zebra RPC and block-progression helpers in `e2e/step.sh`. Steps that several
+scenarios share are Chainsaw step templates in `e2e/steps/`, such as
+[`state-job.yaml`](e2e/steps/state-job.yaml).
 
 ## Kubernetes cheat sheet
 

@@ -307,7 +307,7 @@ advance() {
     retry 1200 height_at_least "$end" >/dev/null
   fi
   hash="$(rpc getblockhash "[$end]" | jq -er '.result | strings')"
-  jq -n --argjson start "$((before + 1))" --argjson end "$end" --arg hash "$hash" \
+  jq -nc --argjson start "$((before + 1))" --argjson end "$end" --arg hash "$hash" \
     '{start: $start, end: $end, hash: $hash, heights: [range($start; $end + 1)]}'
 }
 
@@ -417,6 +417,55 @@ seeder_peers() {
   printf '%s\n' "$answer"
 }
 
+# Prints what the state-job template needs to import a ready VolumeSnapshot into the test
+# namespace. Reads the snapshot, its content, and the clone's StorageClass, and changes nothing.
+snapshot_source() {
+  local source=$1 storage_class=$2 snapshot content class
+  [[ "$source" =~ ^[a-z0-9.-]+/[a-z0-9.-]+$ ]] || {
+    printf 'Expected the source snapshot as NAMESPACE/NAME, got %s.\n' "$source" >&2
+    return 1
+  }
+  snapshot="$(kubectl --request-timeout=10s -n "${source%/*}" get volumesnapshot "${source#*/}" -o json)" || return
+  content="$(jq -er --arg source "$source" '
+    if .status.readyToUse == true and (.status.boundVolumeSnapshotContentName | type) == "string"
+      and (.status.restoreSize | type) == "string"
+    then .status.boundVolumeSnapshotContentName
+    else error("VolumeSnapshot \($source) is not ready to use: \(.status // {})") end
+  ' <<<"$snapshot")" || return
+  class="$(kubectl --request-timeout=10s get storageclass "$storage_class" -o json)" || return
+  kubectl --request-timeout=10s get volumesnapshotcontent "$content" -o json |
+    jq -ec --argjson snapshot "$snapshot" --argjson class "$class" '
+      (.status.snapshotHandle // .spec.source.snapshotHandle) as $handle
+      | if ($handle | type) != "string" then error("VolumeSnapshotContent \(.metadata.name) has no snapshot handle")
+        elif $class.provisioner != .spec.driver then
+          error("StorageClass \($class.metadata.name) provisions with \($class.provisioner), but the snapshot belongs to \(.spec.driver)")
+        # A retained clone would leave a full-size volume behind after every run.
+        elif ($class.reclaimPolicy // "Delete") != "Delete" then
+          error("StorageClass \($class.metadata.name) retains volumes; use one with reclaimPolicy Delete")
+        else {
+          driver: .spec.driver,
+          snapshotHandle: $handle,
+          restoreSize: $snapshot.status.restoreSize,
+          sourceVolumeMode: .spec.sourceVolumeMode,
+          volumeSnapshotClassName: .spec.volumeSnapshotClassName
+        } end
+    '
+}
+
+# Saves the Job's log as evidence next to the JUnit report and prints its end.
+state_log() {
+  local log="$E2E_DIR/reports/$E2E_RUN_ID-$1.log"
+  if kubectl -n "$NAMESPACE" --request-timeout=10s get job "$1" -o json | jq -e '
+    .status.conditions // [] | any(.type == "Failed" and .status == "True" and .reason == "DeadlineExceeded")
+  ' >/dev/null; then
+    printf 'Job %s passed its deadline, so the Job controller deleted its pod and log.\n' "$1"
+    return
+  fi
+  kubectl -n "$NAMESPACE" --request-timeout=60s logs "job/$1" >"$log" || return
+  printf 'Saved the Job log to %s. Its last lines:\n' "$log"
+  tail -n 20 "$log"
+}
+
 case "${1:-}" in
   install) install gateway ;;
   install-direct) install direct ;;
@@ -456,5 +505,7 @@ case "${1:-}" in
   advance) shift; advance "$@" ;;
   latest) retry 180 latest_at_height "$2" ;;
   range) retry 180 block_range "$2" "$3" ;;
+  snapshot-source) snapshot_source "$2" "$3" ;;
+  state-log) state_log "$2" ;;
   *) printf 'Unknown E2E helper action: %s\n' "${1:-<missing>}" >&2; exit 2 ;;
 esac
