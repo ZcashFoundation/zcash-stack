@@ -16,6 +16,7 @@ spec:
       labels:
         app: {{ .Values.tor.name }}
     spec:
+      {{- include "zcash-stack.scheduling" .Values.tor | nindent 6 }}
       {{- include "zcash-stack.imagePullSecrets" $ | nindent 6 }}
       initContainers:
       # Tor needs its hidden-service dir at 0700, which fsGroup can't do.

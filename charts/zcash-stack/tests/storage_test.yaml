@@ -1,0 +1,113 @@
+suite: StatefulSet claim lifecycle
+templates:
+  - zebra-statefulset.yaml
+  - zebra-configmap.yaml
+  - zaino-statefulset.yaml
+  - lightwalletd-statefulset.yaml
+  - zinder-workload.yaml
+  - zecd-statefulset.yaml
+tests:
+  - it: configures retention and a CSI snapshot for zebra
+    template: zebra-statefulset.yaml
+    values:
+      - values/sandbox.yaml
+    asserts:
+      - equal:
+          path: spec.persistentVolumeClaimRetentionPolicy
+          value: {whenDeleted: Delete, whenScaled: Delete}
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: zcash-hyperdisk-sandbox
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.dataSource
+          value: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: zebra-seed}
+  - it: configures retention and a CSI snapshot for zaino
+    template: zaino-statefulset.yaml
+    values:
+      - values/sandbox.yaml
+    asserts:
+      - equal:
+          path: spec.persistentVolumeClaimRetentionPolicy
+          value: {whenDeleted: Delete, whenScaled: Delete}
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: zcash-hyperdisk-sandbox
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.dataSource
+          value: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: zaino-seed}
+  - it: configures retention and a CSI snapshot for lightwalletd
+    template: lightwalletd-statefulset.yaml
+    values:
+      - values/sandbox.yaml
+    asserts:
+      - equal:
+          path: spec.persistentVolumeClaimRetentionPolicy
+          value: {whenDeleted: Delete, whenScaled: Delete}
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: zcash-hyperdisk-sandbox
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.dataSource
+          value: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: lightwalletd-seed}
+  - it: configures retention and a CSI snapshot for zinder
+    template: zinder-workload.yaml
+    values:
+      - values/sandbox.yaml
+    asserts:
+      - equal:
+          path: spec.persistentVolumeClaimRetentionPolicy
+          value: {whenDeleted: Delete, whenScaled: Delete}
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: zcash-hyperdisk-sandbox
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.dataSource
+          value: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: zinder-seed}
+  - it: configures retention and a CSI snapshot for zecd
+    template: zecd-statefulset.yaml
+    values:
+      - values/sandbox.yaml
+    asserts:
+      - equal:
+          path: spec.persistentVolumeClaimRetentionPolicy
+          value: {whenDeleted: Delete, whenScaled: Delete}
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.storageClassName
+          value: zcash-hyperdisk-sandbox
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.dataSource
+          value: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: zecd-seed}
+  - it: leaves default Kubernetes claim retention in effect
+    template: lightwalletd-statefulset.yaml
+    asserts:
+      - notExists:
+          path: spec.persistentVolumeClaimRetentionPolicy
+      - notExists:
+          path: spec.volumeClaimTemplates[0].spec.dataSource
+  - it: rejects archive restore on a cloned claim
+    template: zebra-statefulset.yaml
+    values:
+      - values/sandbox.yaml
+    set:
+      zebra.initSnapshot.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: volumes.data.dataSource and initSnapshot.enabled cannot be used together
+  - it: enables resumable HTTPS restore and checksum verification
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.initSnapshot:
+        enabled: true
+        resumable: true
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].args[0]
+          pattern: 'SHA256="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].args[0]
+          pattern: 'aria2c -c'
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].args[0]
+          pattern: '--checksum=sha-256="\$SHA256"'

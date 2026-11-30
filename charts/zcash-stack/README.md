@@ -2,12 +2,11 @@
 
 # Zcash Stack Helm Chart
 
-Deploys Zcash infrastructure on Kubernetes: Zebra / Zcashd full nodes, lightwalletd,
-zaino, a block explorer, and an optional Tor hidden service.
+Deploys Zcash infrastructure on Kubernetes, including Zebra and Zakura validator nodes,
+lightwalletd, Zaino, Zinder, and an optional block explorer and Tor hidden service.
 
-Inbound TLS and host routing use a standard Kubernetes `Ingress` (no custom CRDs), so
-the chart deploys the same way on k3s (the primary target, on dedicated NVMe hardware),
-GKE Standard, and GKE Autopilot.
+The chart uses ClusterIP Services by default. For public endpoints, attach Gateway API v1
+routes to your cluster's Gateway. Existing installations can keep their Ingress settings.
 
 The zec.rocks lightwalletd servers all run from this chart, load balanced with HAProxy
 on Fly.io; see the [zecrocks repo](https://github.com/zecrocks/zecrocks) for that side.
@@ -19,10 +18,56 @@ Funded by [Zcash Community Grants](https://zcashcommunitygrants.org/).
 
 ## Prerequisites
 
-Three cluster-level pieces are provisioned once; the chart deploys against them.
+Install a StorageClass for persistent workloads. If you expose public endpoints, follow
+the Gateway API or legacy Ingress setup and point DNS at the resulting address.
 
-### 1. An ingress controller (ingress-nginx recommended)
+### Gateway API
 
+Install the Gateway API v1 CRDs and a compatible controller. Create a Gateway with an HTTPS
+listener, a TLS certificate covering your route hostnames, and permission for Routes in the
+release namespace. Point DNS at its published address. The chart creates the Routes.
+
+```yaml
+gatewayApi:
+  enabled: true
+  parentRefs:
+    - name: zcash
+      namespace: gateway-system
+      sectionName: https
+  grpc:
+    lightwalletd:
+      enabled: true
+      hostnames: [wallet.example.com]
+      envoyGateway:
+        requestTimeout: 0s
+```
+
+Each route needs both its own `enabled` flag and its backend workload enabled. Set
+`parentRefs` and `hostnames` on a route to override the common values. Give catch-all
+routes distinct hostnames on a shared listener. Some controllers reject an HTTPRoute and
+a GRPCRoute whose hostnames overlap.
+
+| Route values | Backend |
+|---|---|
+| `gatewayApi.grpc.lightwalletd`, `gatewayApi.grpc.zaino` | Wallet gRPC at the configured Service port |
+| `gatewayApi.grpc.zinder` | Lightwalletd-compatible gRPC on 9067 |
+| `gatewayApi.grpc.zinderQuery` | Native wallet query gRPC on 9102 |
+| `gatewayApi.grpc.zinderExplorer` | Explorer gRPC on 9068 |
+| `gatewayApi.http.explorer`, `gatewayApi.http.webzjs` | Web UI at the configured Service port |
+| `gatewayApi.http.zinder` | Cipherscan HTTP on 9070 |
+
+The WebZjs route sends the configured path prefixes to the gRPC-Web proxy when
+`grpcweb.enabled` is true. The gRPC Services advertise plaintext HTTP/2 with
+`kubernetes.io/h2c`. On Envoy Gateway v1.10, set a gRPC route's
+`envoyGateway.requestTimeout: "0s"` to disable the default request timeout for long
+streams. This setting creates a BackendTrafficPolicy and requires Envoy Gateway's CRD.
+[Gateway API GRPCRoute](https://gateway-api.sigs.k8s.io/reference/api-types/grpcroute/)
+and the [Envoy Gateway gRPC timeout guide](https://gateway.envoyproxy.io/v1.10/tasks/traffic/grpc-timeouts/)
+describe listener and timeout behavior.
+
+### Legacy Ingress
+
+Set `<workload>.ingress.enabled: true` to use the existing Ingress templates.
 The chart emits a standard `networking.k8s.io/v1` Ingress and defaults to the `nginx`
 class. ingress-nginx handles gRPC (lightwalletd/zaino) consistently across all three
 platforms. `ingress.className` and `ingress.annotations` are configurable if you prefer
@@ -41,7 +86,7 @@ helm upgrade --install ingress-nginx ingress-nginx \
   The GKE-native `gce` ingress class does not support the `backend-protocol: GRPC`
   annotation, so lightwalletd/zaino need ingress-nginx, not the default GCE ingress.
 
-### 2. cert-manager + a ClusterIssuer (for automatic TLS)
+#### Automatic TLS with cert-manager and a ClusterIssuer
 
 ```bash
 helm upgrade --install cert-manager cert-manager \
@@ -68,7 +113,7 @@ To bring your own certificate instead, skip cert-manager and set
 `<service>.ingress.tls.secretName` to a pre-created `kubernetes.io/tls` Secret. The chart
 references it directly and emits no cert-manager annotation.
 
-### 3. A StorageClass
+### StorageClass
 
 `storageClassName` is set per workload (default empty = cluster default class). Zebra and
 Zcashd are IOPS-heavy during the initial sync, so on GKE point them at a provisioned-IOPS
@@ -77,16 +122,47 @@ class:
 | Platform | zebra (chain) | lightwalletd / zaino (cache) |
 |---|---|---|
 | k3s on NVMe | `local-path` (k3s default; NVMe already gives high IOPS) | `local-path` |
-| GKE Standard / Autopilot | `zcash-chainstate-hyperdisk` (see `examples/storageclasses/gke-hyperdisk.yaml`, 12k IOPS / 400 MiB/s) or `premium-rwo` | `premium-rwo` (SSD) or `standard-rwo` |
+| GKE Standard / Autopilot | `zcash-hyperdisk-sync` for initial sync, `zcash-hyperdisk-steady` for new steady-state volumes, or PD-SSD on N2 | `premium-rwo` (SSD) or `standard-rwo` |
 
 ```bash
 # GKE only: create the provisioned-IOPS class once.
-kubectl apply -f examples/storageclasses/gke-hyperdisk.yaml
+kubectl apply -f examples/storageclasses/gke-hyperdisk-sync.yaml
 ```
 
-`storageClassName` is immutable on an existing StatefulSet, so changing it means
-recreating the PVC. `reclaimPolicy: Retain` in the GKE examples keeps a multi-day sync
-from being lost on PVC delete; clean up orphaned disks after teardown.
+The sync class provisions 12,000 IOPS and 400 MiB/s. The steady class provisions
+3,000 IOPS and 200 MiB/s. Both retain disks. A StorageClass sets performance at provisioning
+time. To tune an existing disk, use your CSI driver's supported modification workflow.
+The [GKE Hyperdisk guide](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/persistent-volumes/hyperdisk)
+lists supported machine series and volume settings.
+
+For Zebra, Zaino, lightwalletd, Zinder StatefulSets, and zecd, you can set retention
+and clone a CSI snapshot by name.
+
+```yaml
+zebra:
+  storageClassName: zcash-hyperdisk-steady
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  volumes:
+    data:
+      dataSource:
+        apiGroup: snapshot.storage.k8s.io
+        kind: VolumeSnapshot
+        name: zebra-checkpoint
+```
+
+Kubernetes retains claims by default. Explicit retention requires a cluster that supports
+the StatefulSet PVC retention field, stable since Kubernetes 1.32. To delete disks on
+sandbox teardown or scale-down, use `Delete` for the appropriate StatefulSet events
+together with the `zcash-hyperdisk-sandbox` StorageClass, whose reclaim policy deletes the
+disk when Kubernetes deletes its PVC.
+
+Use a ready VolumeSnapshot in the same namespace and a compatible CSI StorageClass.
+Set the claim size at least as large as the snapshot restore size. The data source applies
+when Kubernetes creates a claim. Kubernetes treats the claim template as immutable, so
+use a new StatefulSet or recreate it with a planned volume migration. Disable archive
+restore when cloning a CSI snapshot.
 
 GKE disk quota: new projects default to `SSD_TOTAL_GB = 500` and `HDB_TOTAL_GB = 500` per
 region, which is too small for chain nodes (each wants ~300-500 GB of fast disk). On
@@ -96,7 +172,7 @@ pd-balanced both count), so prefer Hyperdisk for the chain state: it has a separ
 zebra replicas) under IAM & Admin > Quotas (Service = Compute Engine API). If you skip
 this, PVCs get stuck `Pending` with `CreateVolume ... QUOTA_EXCEEDED`.
 
-### 4. DNS
+#### DNS for legacy Ingress
 
 Point an A/AAAA record for each `ingress.hosts` entry at the ingress controller's external
 IP:
@@ -115,6 +191,7 @@ cert covers both, and the vanity name takes over once its A record points here:
 ```yaml
 lightwalletd:
   ingress:
+    enabled: true
     hosts:
       - na-jfk.metal.zec.rocks     # branded (primary)
       - 203-0-113-7.sslip.io       # always-resolvable bootstrap/fallback
@@ -126,33 +203,105 @@ Full example: [`examples/sslip-bootstrap.yaml`](../../examples/sslip-bootstrap.y
 
 ## Usage
 
-1. Add the repo:
-
-   ```bash
-   helm repo add zcash https://zecrocks.github.io/zcash-stack
-   helm repo update
-   ```
-
-2. Copy and edit an example from [`examples/`](../../examples): set your domain(s) and RPC
-   credentials. See `values.yaml` for every option.
-
-3. Install:
-
-   ```bash
-   helm install zcash zcash/zcash-stack -f examples/zebra-mainnet.yaml
-   # or, on GKE:
-   helm install zcash zcash/zcash-stack -f examples/gke-zebra-mainnet.yaml
-   ```
-
-### Upgrading
-
-The helm-diff plugin is handy here.
+Copy a values file from [examples](../../examples) and adapt its Gateway or Ingress,
+DNS, and storage settings. Install chart 0.4.11-zf.1 from the publishing repository owner's
+GHCR namespace.
 
 ```bash
-helm repo update
-helm diff upgrade zcash zcash/zcash-stack -f ./values.yaml   # preview
-helm upgrade      zcash zcash/zcash-stack -f ./values.yaml   # apply
+helm upgrade --install zcash oci://ghcr.io/zecrocks/charts/zcash-stack \
+  --version 0.4.11-zf.1 -f examples/gke-zebra-mainnet.yaml
 ```
+
+For a local checkout, substitute `./charts/zcash-stack` for the OCI reference and
+omit `--version`. Log in with `helm registry login ghcr.io` if the OCI package is private.
+
+To verify build provenance, pull the archive and check the publishing repository's
+GitHub attestation.
+
+```bash
+helm pull oci://ghcr.io/zecrocks/charts/zcash-stack --version 0.4.11-zf.1
+gh attestation verify zcash-stack-0.4.11-zf.1.tgz --repo zecrocks/zcash-stack
+```
+
+### Upgrading to 0.4.11-zf.1
+
+If you currently use the default lightwalletd or Zaino Ingress, explicitly set
+`lightwalletd.ingress.enabled: true` or `zaino.ingress.enabled: true` before upgrading.
+Values files that already set these flags keep their existing routes. If you move to
+Gateway API, confirm that the new route is accepted and serving before switching DNS
+and removing the legacy Ingress.
+
+Legacy `rpc.credentials.rpcUser` and `rpc.credentials.rpcPassword` values still work.
+The chart stores them in a Secret. Use an existing Secret to keep credentials out of
+Helm values and release history. If you previously stored a real password in Helm
+values or a ConfigMap, rotate it when moving to an external Secret. The chart now
+generates the explorer's Phoenix session key when no override is supplied. Users with
+sessions signed by the former chart default will need to sign in again. If your GitOps
+controller renders Helm charts offline, set `explorer.secretKeyBaseSecret.name` to a
+pre-provisioned Secret to keep the signing key stable.
+
+### Node RPC credentials
+
+When your backend requires basic authentication, create a Secret in the release namespace
+or configure External Secrets Operator to create it. Reference its name and keys.
+
+```yaml
+rpc:
+  credentials:
+    existingSecret: node-rpc
+    usernameKey: rpc-user
+    passwordKey: rpc-password
+```
+
+Lightwalletd and the explorer use the individual Secret keys. If you already store
+a complete lightwalletd `zcash.conf` in a Secret, set `existingSecretKey` to its key.
+The chart mounts that file read-only. Keep the config's `rpcbind` and `rpcport`
+consistent with `lightwalletd.rpcService` and the selected network, because the startup
+check uses those values. If the explorer is also enabled, give it the individual
+username and password keys in the same Secret. Restart consumers after a credential
+rotation so they pick up new values. Zebra's chart default has cookie auth disabled,
+so it needs no basic-auth credential.
+
+### Zinder
+
+Set `zinder.enabled: true` to use the released unified image. The default
+`singlePodStatefulSet` mode runs Zinder's Explorer profile, which serves the wallet
+compatibility and query gRPC APIs, Explorer gRPC, and Cipherscan HTTP. The Service also
+exposes the in-cluster operations port (9108).
+
+To use a chart-managed Zebra with cookie authentication, enable both workloads and set
+`zebra.rpc.enableCookieAuth: true`. With `zinder.node.rpcUrl` empty, the chart runs Zinder
+in the Zebra StatefulSet. The containers share `/var/run/auth/.cookie` under UID 10001
+and have separate claims. The pod uses Zebra's replica count and scheduling settings, and
+both claims share the same retention policy. Adding the Zinder claim changes the
+immutable claim template, so plan a StatefulSet recreation or a fresh release before
+enabling pairing on an existing deployment. Other clients of an authenticated Zebra
+need their own access to its rotating cookie.
+
+To use a separate validator, set `zinder.node.rpcUrl`. If that validator uses cookie
+auth, also set `zinder.node.cookieSecret.name` and maintain the current cookie in its
+`.cookie` key (or override `zinder.node.cookieSecret.key`). Zebra's cookie changes on
+restart.
+
+`readersDeployment` runs stateless PostgreSQL readers. Supply a PostgreSQL-capable Zinder
+image with `zinder.image.tag` or `zinder.image.repository`, an already-running writer,
+and a Secret holding the reader DSN.
+
+```yaml
+zinder:
+  enabled: true
+  mode: readersDeployment
+  replicas: 2
+  image:
+    tag: REPLACE_WITH_POSTGRES_CAPABLE_TAG
+  postgres:
+    existingSecret: zinder-postgres
+    existingSecretKey: url
+```
+
+The upstream v0.28.0 image does not implement this topology. See the
+[Zinder storage and deployment ADR](https://github.com/ZcashFoundation/zinder/blob/main/docs/adrs/0004-storage-and-deployment-topologies.md)
+for runtime availability and the validator RPC dependencies of node-backed methods.
 
 ### Private container registries
 
@@ -191,12 +340,18 @@ start smaller. A full single-node stack wants ~600 GiB of disk.
 | Platform | Full stack on one node | Split (chain node / frontends) |
 |---|---|---|
 | k3s on NVMe (primary) | 8 vCPU / 32 GiB / ~1 TB NVMe, `local-path` | chain: 8c / 32 GiB / 1 TB NVMe; frontends: 4c / 16 GiB |
-| GKE Standard | `n2-standard-8` (8 vCPU / 32 GiB) + 500 GiB Hyperdisk/pd-ssd | chain pool: `n2-standard-8` + Hyperdisk; frontend pool: `e2-standard-4` (taint chain pool) |
-| GKE Autopilot | No node sizing; set requests (chart defaults are tuned) and Autopilot provisions. Use `premium-rwo`/Hyperdisk for chain PVCs. | Logical split via requests/affinity |
+| GKE Standard | `n4-standard-8` + 500 GiB Hyperdisk Balanced, or `n2-standard-8` + 500 GiB PD-SSD | Separate chain and frontend pools with selectors and tolerations |
+| GKE Autopilot | Set requests and select a Hyperdisk-capable machine family, for example `computeClass: Performance` with `cloud.google.com/machine-family: c3`. | Split workloads with requests and node selectors |
 
 The default requests/limits (per workload in `values.yaml`) are GKE-Autopilot compliant:
 every request is at least 250m CPU / 512Mi, the memory:CPU ratio stays within 1:1 to
 6.5:1, and CPU limits are omitted so sync can burst.
+
+Set a workload's `nodeSelector` and `tolerations` to place its pods. For example,
+`nodeSelector.node.kubernetes.io/instance-type` can select a GKE Standard node pool.
+The optional `computeClass` value sets the Autopilot
+`cloud.google.com/compute-class` node selector. Zebra's `additionalEnv` accepts a map
+of environment variable names to values.
 
 ## High availability & zero-downtime deployments
 
@@ -235,13 +390,24 @@ on GKE where nodes may scale up/down before a sync gets going:
 
 - It writes an in-progress marker before any data and only marks the restore complete after
   extraction succeeds.
-- An interrupted download is detected on the next start and redone cleanly, instead of
-  booting on a half-written dataset.
-- An existing healthy volume from a prior deployment is adopted, never wiped.
+- With `resumable: true`, an interrupted HTTPS download continues from the partial archive.
+- Existing unmarked data is adopted by default. Set `adoptExisting: false` only to replace it.
 
-`initSnapshot.url` picks the downloader by scheme: `gs://` streams with gsutil on the
-cloud-sdk image (anonymous, no disk staging); `https://` streams with wget on alpine. To
-force a fresh restore, delete the PVC (or the `.snapshot-complete` marker in the data dir).
+Use the SHA-256 published with the archive so the init container verifies it before
+extraction. Leave enough capacity for both the archive and the extracted files.
+
+```yaml
+zebra:
+  initSnapshot:
+    enabled: true
+    url: https://snapshots.example.com/zebra-mainnet.tar
+    resumable: true
+    sha256: "<publisher-provided 64-character SHA-256>"
+```
+
+Replace the example URL and checksum before applying. With resume disabled, HTTPS
+downloads stream directly into the extractor. `gs://` downloads use gsutil streaming
+and do not support resume. To start fresh, provision a new empty claim.
 
 ## Contributing inbound P2P (zebra)
 
@@ -264,7 +430,8 @@ zebra:
   It adds a small get-nodes `ClusterRole`/`ServiceAccount` and a `kubectl` init container.
 - `loadBalancer` accepts inbound peers through a `type: LoadBalancer` Service pinned to a
   reserved static IP (`zebra.p2pPublic.externalIP`). This is the way to do inbound P2P on
-  GKE Autopilot, where `hostPort` is blocked.
+  GKE Autopilot, where `hostPort` is blocked. With multiple replicas, the Service and
+  advertised address are pinned to ordinal 0. Other replicas still make outbound connections.
 
 `hostPort` means one zebra replica per node, and the node firewall must allow the P2P port
 (8233 mainnet / 18233 testnet).

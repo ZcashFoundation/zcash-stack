@@ -35,15 +35,50 @@ imageCredentials:
   password: ""
   email: ""
 
-# RPC credentials for lightwalletd / zaino / explorer to reach the backend node.
+# Gateway API v1 routes for enabled workloads. The Gateway and TLS are managed separately.
+# Each route can override the common parentRefs and hostnames.
+gatewayApi:
+  enabled: false
+  parentRefs: []
+  hostnames: []
+  grpc:
+    lightwalletd:
+      enabled: false
+    zaino:
+      enabled: false
+    zinder:
+      enabled: false
+    zinderQuery:
+      enabled: false
+    zinderExplorer:
+      enabled: false
+  http:
+    explorer:
+      enabled: false
+    webzjs:
+      enabled: false
+    zinder:
+      enabled: false
+
+# Credentials for lightwalletd and the explorer to reach a node's JSON-RPC endpoint.
 rpc:
   credentials:
-    rpcUser: 100ZECS
-    rpcPassword: h3hqw3eRHcoqwirhOCQWHEr2OC
+    existingSecret: ""
+    # Optional key holding a complete zcash.conf for lightwalletd to mount.
+    existingSecretKey: ""
+    # Used when reading individual keys, including for the explorer.
+    usernameKey: rpc-user
+    passwordKey: rpc-password
+    # Legacy values create a Secret when existingSecret is empty.
+    rpcUser: ""
+    rpcPassword: ""
 
 zebra:
   enabled: false
   name: zebra
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
   testnet: false
   image:
     repository: zfnd/zebra
@@ -82,6 +117,9 @@ zebra:
 
   additionalEnv: {}
 
+  rpc:
+    enableCookieAuth: false
+
   # Accept inbound P2P via hostPort (one replica per node; not on GKE Autopilot).
   p2pPublic:
     enabled: false
@@ -98,9 +136,11 @@ zebra:
 
   # "" uses the cluster default StorageClass. Immutable on an existing StatefulSet.
   storageClassName: ""
+  persistentVolumeClaimRetentionPolicy: {}
   volumes:
     data:
       size: 500Gi
+      dataSource: {}
 
   service:
     type: ClusterIP
@@ -240,6 +280,8 @@ zakura:
   # Pin to a node when the StorageClass is node-bound (k3s local-path) and only some
   # nodes have room for an archive state dir.
   nodeSelector: {}
+  tolerations: []
+  computeClass: ""
 
   # "" uses the cluster default StorageClass. Immutable on an existing StatefulSet.
   storageClassName: ""
@@ -296,6 +338,9 @@ zakura:
 lightwalletd:
   enabled: true
   name: lightwalletd
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
   # Name of the backend RPC Service to use.
   rpcService: zebra
   donationAddress:
@@ -354,9 +399,11 @@ lightwalletd:
   additionalArgs: []
 
   storageClassName: ""
+  persistentVolumeClaimRetentionPolicy: {}
   volumes:
     data:
       size: 40Gi
+      dataSource: {}
 
   service:
     type: ClusterIP
@@ -393,9 +440,9 @@ lightwalletd:
       failureThreshold: 3
       successThreshold: 1
 
-  # TLS + host routing via Ingress. All hosts route to this one Service.
+  # Legacy TLS + host routing via Ingress. Prefer gatewayApi for new installations.
   ingress:
-    enabled: true
+    enabled: false
     className: nginx
     hosts:
       - lwd.example.com
@@ -418,6 +465,9 @@ lightwalletd:
 explorer:
   enabled: false
   name: explorer
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
   # JSON-RPC backend for the explorer image. Empty = the zebra Service and its port.
   # The image's env vars are still named ZCASHD_*; that is the image's contract, not
   # a zcashd dependency. Zaino serves gRPC only, so it cannot back this image as-is.
@@ -434,6 +484,10 @@ explorer:
     hash: ff583282563a566c09d004cd4bdf2f30edd32497a3a98eec40df1da130a69df9
     pullPolicy: IfNotPresent
   hostname: ""
+  # Use an existing stable key for Phoenix sessions, or let the chart generate one.
+  secretKeyBaseSecret:
+    name: ""
+    key: secret-key-base
   service:
     type: ClusterIP
     port: 4000
@@ -462,9 +516,6 @@ explorer:
       failureThreshold: 3
       successThreshold: 1
   env:
-    # NOTE: Override this if you want cookies to store sensitive information.
-    # Generate it with Elixir and Phoenix installed: "mix phx.gen.secret"
-    SECRET_KEY_BASE: 552Ean5DQvRgWpbO/xR4HADdPkNz30mKICmkzuqWUvp+2e1NZderMWVA/v6KkcfJ
     EXPLORER_SCHEME: https
     EXPLORER_PORT: "4000"
     ZCASH_NETWORK: mainnet
@@ -487,6 +538,9 @@ explorer:
 zaino:
   enabled: false
   name: zaino
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
   rpcService: zebra
   image:
     # The `-no-tls` variant, which the chart's plaintext gRPC wiring needs.
@@ -505,9 +559,11 @@ zaino:
     whenUnsatisfiable: ScheduleAnyway
 
   storageClassName: ""
+  persistentVolumeClaimRetentionPolicy: {}
   volumes:
     data:
       size: 40Gi
+      dataSource: {}
 
   service:
     type: ClusterIP
@@ -553,7 +609,7 @@ zaino:
       shardPower: 4
 
   ingress:
-    enabled: true
+    enabled: false
     className: nginx
     hosts:
       - zaino.example.com
@@ -567,11 +623,64 @@ zaino:
       secretName: ""
       sslRedirect: "true"
 
+# Zinder's unified server runs its indexer and readers together by default.
+zinder:
+  enabled: false
+  name: zinder
+  mode: singlePodStatefulSet
+  # Defaults to 1 when standalone. When paired, follows Zebra.
+  replicas: null
+  image:
+    repository: ghcr.io/zcashfoundation/zinder
+    tag: v0.28.0
+    hash: ""
+    pullPolicy: IfNotPresent
+
+  # Empty uses the chart's Mainnet/Testnet selection.
+  network: ""
+  node:
+    # Empty uses the chart's Zebra in singlePodStatefulSet mode.
+    # Set a URL to use a separate validator. Readers can omit this dependency.
+    rpcUrl: ""
+    cookieSecret:
+      name: ""
+      key: .cookie
+
+  # readersDeployment requires a PostgreSQL-capable image and an external writer.
+  postgres:
+    existingSecret: ""
+    existingSecretKey: url
+
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
+  topologySpread:
+    enabled: true
+    whenUnsatisfiable: ScheduleAnyway
+
+  storageClassName: ""
+  persistentVolumeClaimRetentionPolicy: {}
+  volumes:
+    data:
+      size: 500Gi
+      dataSource: {}
+
+  resources:
+    requests:
+      cpu: "4"
+      memory: 16Gi
+    limits:
+      cpu: "8"
+      memory: 32Gi
+
 # Optional hidden service exposing lightwalletd/zaino over .onion. tor keeps a root
 # chown/chmod init container (hidden-service dir must be 0700) and skips fsGroup.
 tor:
   enabled: false
   name: tor
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
   targetService: zaino
   hiddenServicePort: 443
   image:
@@ -608,6 +717,9 @@ tor:
 dnsSeeder:
   enabled: false
   name: dns-seeder
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
   # HA: run >=2 across zones behind the LB. Stateless, so pods are interchangeable.
   replicas: 1
   # PDB only renders when replicas > 1. minAvailable must stay < replicas or it
@@ -737,12 +849,16 @@ zecd:
     whenUnsatisfiable: ScheduleAnyway
 
   nodeSelector: {}
+  tolerations: []
+  computeClass: ""
 
   storageClassName: ""
+  persistentVolumeClaimRetentionPolicy: {}
   volumes:
     data:
       # Light client: wallet DB + identity only, no chain index.
       size: 10Gi
+      dataSource: {}
 
   service:
     type: ClusterIP
@@ -883,6 +999,9 @@ zecd:
 grpcweb:
   enabled: false
   name: grpcweb
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
   # One entry per network exposed on this host. Each strips its own prefix before
   # forwarding, so /mainnet/<rpc> and /testnet/<rpc> can front different backends.
   # backend.host may cross namespaces (svc.<namespace>). Empty list = a single route
@@ -974,6 +1093,9 @@ grpcweb:
 webzjs:
   enabled: false
   name: webzjs
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
   replicas: 1
   topologySpread:
     enabled: true

@@ -18,6 +18,7 @@ spec:
       labels:
         app: {{ .Values.webzjs.name }}
     spec:
+      {{- include "zcash-stack.scheduling" .Values.webzjs | nindent 6 }}
       {{- include "zcash-stack.topologySpread" (dict "cfg" .Values.webzjs.topologySpread "name" .Values.webzjs.name) | nindent 6 }}
       {{- include "zcash-stack.imagePullSecrets" $ | nindent 6 }}
       containers:

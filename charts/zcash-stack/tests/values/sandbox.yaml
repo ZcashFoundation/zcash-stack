@@ -1,0 +1,43 @@
+zebra:
+  enabled: true
+  storageClassName: zcash-hyperdisk-sandbox
+  persistentVolumeClaimRetentionPolicy: &deleteClaims
+    whenDeleted: Delete
+    whenScaled: Delete
+  volumes:
+    data:
+      dataSource:
+        name: zebra-seed
+zaino:
+  enabled: true
+  storageClassName: zcash-hyperdisk-sandbox
+  persistentVolumeClaimRetentionPolicy: *deleteClaims
+  volumes:
+    data:
+      dataSource:
+        name: zaino-seed
+lightwalletd:
+  storageClassName: zcash-hyperdisk-sandbox
+  persistentVolumeClaimRetentionPolicy: *deleteClaims
+  volumes:
+    data:
+      dataSource:
+        apiGroup: snapshot.storage.k8s.io
+        kind: VolumeSnapshot
+        name: lightwalletd-seed
+zinder:
+  enabled: true
+  storageClassName: zcash-hyperdisk-sandbox
+  persistentVolumeClaimRetentionPolicy: *deleteClaims
+  volumes:
+    data:
+      dataSource:
+        name: zinder-seed
+zecd:
+  enabled: true
+  storageClassName: zcash-hyperdisk-sandbox
+  persistentVolumeClaimRetentionPolicy: *deleteClaims
+  volumes:
+    data:
+      dataSource:
+        name: zecd-seed

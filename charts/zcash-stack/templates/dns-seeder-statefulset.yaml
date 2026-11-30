@@ -20,6 +20,7 @@ spec:
       labels:
         app: {{ .Values.dnsSeeder.name }}
     spec:
+      {{- include "zcash-stack.scheduling" .Values.dnsSeeder | nindent 6 }}
       {{- include "zcash-stack.podSecurityContext" (dict "uid" 65532 "global" .Values.global) | nindent 6 }}
       {{- include "zcash-stack.topologySpread" (dict "cfg" .Values.dnsSeeder.topologySpread "name" .Values.dnsSeeder.name) | nindent 6 }}
       {{- if .Values.dnsSeeder.antiAffinity.enabled }}

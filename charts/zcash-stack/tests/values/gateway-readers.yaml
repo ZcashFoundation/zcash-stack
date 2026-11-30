@@ -1,0 +1,57 @@
+zebra:
+  enabled: true
+lightwalletd:
+  service:
+    port: 9167
+zaino:
+  enabled: true
+explorer:
+  enabled: true
+  secretKeyBaseSecret:
+    name: explorer-sessions
+grpcweb:
+  enabled: true
+webzjs:
+  enabled: true
+zinder:
+  enabled: true
+  mode: readersDeployment
+  replicas: 2
+  image:
+    tag: postgres-capable-test
+  postgres:
+    existingSecret: zinder-postgres
+    existingSecretKey: reader-dsn
+gatewayApi:
+  enabled: true
+  parentRefs:
+    - name: edge
+      sectionName: https
+  hostnames: [wallet.example.com]
+  grpc:
+    lightwalletd:
+      enabled: true
+      envoyGateway:
+        requestTimeout: 0s
+    zaino:
+      enabled: true
+      hostnames: [zaino.example.com]
+    zinder:
+      enabled: true
+      hostnames: [compat.example.com]
+    zinderQuery:
+      enabled: true
+      hostnames: [query.example.com]
+    zinderExplorer:
+      enabled: true
+      hostnames: [explorer-grpc.example.com]
+  http:
+    explorer:
+      enabled: true
+      hostnames: [explorer.example.com]
+    webzjs:
+      enabled: true
+      hostnames: [webzjs.example.com]
+    zinder:
+      enabled: true
+      hostnames: [cipherscan.example.com]
