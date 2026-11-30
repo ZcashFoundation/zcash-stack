@@ -1,6 +1,10 @@
 {{- if .Values.zinder.enabled }}
 {{- $paired := include "zcash-stack.zinderPaired" . }}
 {{- $ports := include "zcash-stack.zinderPorts" . | fromYamlArray }}
+{{- $replicas := ternary .Values.zebra.replicas (.Values.zinder.replicas | default 1) (eq $paired "true") }}
+{{- if and (eq .Values.zinder.mode "singlePodStatefulSet") (gt (int $replicas) 1) }}
+{{- fail "singlePodStatefulSet Zinder supports one replica: each replica has its own store, and cursors from one are rejected by another. A paired Zinder also needs zebra.replicas: 1" }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:

@@ -1,0 +1,49 @@
+suite: explorer session key
+templates:
+  - explorer-secret.yaml
+tests:
+  - it: generates a session key when none is supplied
+    set:
+      explorer.enabled: true
+    asserts:
+      - isKind:
+          of: Secret
+      - matchRegex:
+          path: data.secret-key-base
+          pattern: ^[A-Za-z0-9+/=]{88}$
+  - it: keeps the session key of an existing release
+    set:
+      explorer.enabled: true
+    kubernetesProvider:
+      scheme:
+        "v1/Secret":
+          gvr:
+            version: v1
+            resource: secrets
+          namespaced: true
+      objects:
+        - apiVersion: v1
+          kind: Secret
+          metadata:
+            name: explorer-key-base
+            namespace: NAMESPACE
+          data:
+            secret-key-base: ZXhpc3Rpbmc=
+    asserts:
+      - equal:
+          path: data.secret-key-base
+          value: ZXhpc3Rpbmc=
+  - it: renders no Secret when an existing one is named
+    set:
+      explorer.enabled: true
+      explorer.secretKeyBaseSecret.name: my-session-key
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: renders no Secret when the key is set through the environment
+    set:
+      explorer.enabled: true
+      explorer.env.SECRET_KEY_BASE: legacy
+    asserts:
+      - hasDocuments:
+          count: 0

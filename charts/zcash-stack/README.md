@@ -272,8 +272,9 @@ exposes the in-cluster operations port (9108).
 To use a chart-managed Zebra with cookie authentication, enable both workloads and set
 `zebra.rpc.enableCookieAuth: true`. With `zinder.node.rpcUrl` empty, the chart runs Zinder
 in the Zebra StatefulSet. The containers share `/var/run/auth/.cookie` under UID 10001
-and have separate claims. The pod uses Zebra's replica count and scheduling settings, and
-both claims share the same retention policy. Adding the Zinder claim changes the
+and have separate claims. The pod uses Zebra's scheduling settings, and both claims share the same retention
+policy. This mode supports one replica, so a paired Zinder needs `zebra.replicas: 1`:
+each replica would keep its own store, and a cursor issued by one is rejected by another. Adding the Zinder claim changes the
 immutable claim template, so plan a StatefulSet recreation or a fresh release before
 enabling pairing on an existing deployment. Other clients of an authenticated Zebra
 need their own access to its rotating cookie.
