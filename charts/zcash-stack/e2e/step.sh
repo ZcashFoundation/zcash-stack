@@ -144,7 +144,16 @@ grpc() (
 rpc() {
   local method=$1 params=${2:-'[]'} pod=${3:-zebra-0} port=18232
   [[ "$E2E_NETWORK" != mainnet ]] || port=8232
-  kubectl -n "$NAMESPACE" --request-timeout=25s exec "$pod" -c zebra -- curl -fsS -m 20 \
+  # With zebra.rpc.enableCookieAuth, Zebra writes this cookie and rejects calls without it.
+  # curl reads it as config on stdin, so it never reaches an argument list or a log.
+  # shellcheck disable=SC2016 # The pod's shell expands the cookie path and arguments.
+  kubectl -n "$NAMESPACE" --request-timeout=25s exec "$pod" -c zebra -- sh -c '
+    cookie=/var/run/auth/.cookie
+    if [ -e "$cookie" ]; then
+      printf "user = \"%s\"\n" "$(cat "$cookie")" | curl -K - "$@"
+    else
+      curl "$@"
+    fi' rpc -fsS -m 20 \
     -H 'content-type: application/json' \
     --data-binary "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" \
     "http://127.0.0.1:$port"

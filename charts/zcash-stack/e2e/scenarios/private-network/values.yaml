@@ -1,5 +1,8 @@
 zebra:
   enabled: true
+  # step.sh authenticates RPC calls with the cookie when Zebra writes one.
+  rpc:
+    enableCookieAuth: true
 lightwalletd:
   enabled: false
 gatewayApi:
