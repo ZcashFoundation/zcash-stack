@@ -1,5 +1,15 @@
 {{- if .Values.lightwalletd.enabled }}
 {{- $port := .Values.lightwalletd.service.port }}
+{{- $credentials := .Values.rpc.credentials }}
+{{- $rpcSecret := include "zcash-stack.rpcSecretName" . }}
+{{- $configKey := $credentials.existingSecretKey }}
+{{- $extraEnv := dict }}
+{{- range .Values.lightwalletd.extraEnv }}
+{{- $_ := set $extraEnv .name true }}
+{{- end }}
+{{- if and $configKey (not $credentials.existingSecret) }}
+{{- fail "rpc.credentials.existingSecret is required with existingSecretKey" }}
+{{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -9,6 +19,7 @@ spec:
   replicas: {{ .Values.lightwalletd.replicas }}
   podManagementPolicy: {{ .Values.lightwalletd.podManagementPolicy | default "Parallel" }}
   minReadySeconds: {{ .Values.lightwalletd.minReadySeconds | default 0 }}
+  {{- include "zcash-stack.pvcRetention" .Values.lightwalletd.persistentVolumeClaimRetentionPolicy | nindent 2 }}
   updateStrategy:
     type: RollingUpdate
   selector:
@@ -19,6 +30,7 @@ spec:
       labels:
         app: {{ .Values.lightwalletd.name }}
     spec:
+      {{- include "zcash-stack.scheduling" .Values.lightwalletd | nindent 6 }}
       {{- include "zcash-stack.podSecurityContext" (dict "uid" 2002 "global" .Values.global) | nindent 6 }}
       {{- include "zcash-stack.topologySpread" (dict "cfg" .Values.lightwalletd.topologySpread "name" .Values.lightwalletd.name) | nindent 6 }}
       {{- include "zcash-stack.imagePullSecrets" $ | nindent 6 }}
@@ -44,7 +56,22 @@ spec:
       # Wait for the backend RPC node before starting lightwalletd.
       - name: init-rpc
         image: busybox:{{ .Values.global.images.busybox.tag }}@sha256:{{ .Values.global.images.busybox.hash }}
-        command: ['sh', '-c', "until nc -zv {{ .Values.lightwalletd.rpcService }}:{{ if eq (include "zcash-stack.testnet" $) "true" }}18232{{ else }}8232{{ end }}; do echo waiting for rpc; sleep 2; done"]
+        command: ['sh', '-c', 'until nc -zv "$RPCHOST" "$RPCPORT"; do echo waiting for rpc; sleep 2; done']
+        # The same host and port lightwalletd uses, including extraEnv overrides.
+        env:
+          {{- if not (hasKey $extraEnv "RPCHOST") }}
+          - name: RPCHOST
+            value: {{ .Values.lightwalletd.rpcService | quote }}
+          {{- end }}
+          {{- if not (hasKey $extraEnv "RPCPORT") }}
+          - name: RPCPORT
+            value: {{ ternary "18232" "8232" (eq (include "zcash-stack.testnet" .) "true") | quote }}
+          {{- end }}
+          {{- range .Values.lightwalletd.extraEnv }}
+          {{- if has .name (list "RPCHOST" "RPCPORT") }}
+          - {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- end }}
       containers:
       - name: lightwalletd
         image: {{ .Values.lightwalletd.image.repository }}:{{ .Values.lightwalletd.image.tag }}{{ with .Values.lightwalletd.image.hash }}@sha256:{{ . }}{{ end }}
@@ -53,10 +80,12 @@ spec:
         args:
           - --grpc-bind-addr
           - 0.0.0.0:{{ $port }}
-          # TLS is terminated at the ingress; plaintext h2c stays within the cluster
+          # The edge terminates TLS. The Service uses plaintext HTTP/2.
           - --no-tls-very-insecure
+          {{- if $configKey }}
           - --zcash-conf-path
           - /srv/lightwalletd/conf/zcash.conf
+          {{- end }}
           - --data-dir
           - /srv/lightwalletd/db_volume
           - --log-file
@@ -68,8 +97,19 @@ spec:
           {{- with .Values.lightwalletd.additionalArgs }}
             {{- toYaml . | nindent 10 }}
           {{- end}}
-        {{- if or .Values.lightwalletd.ingest.workers .Values.lightwalletd.ingest.window .Values.lightwalletd.extraEnv }}
+        {{- if or (not $configKey) .Values.lightwalletd.ingest.workers .Values.lightwalletd.ingest.window .Values.lightwalletd.extraEnv }}
         env:
+          {{- if not $configKey }}
+          {{- if not (hasKey $extraEnv "RPCHOST") }}
+          - name: RPCHOST
+            value: {{ .Values.lightwalletd.rpcService | quote }}
+          {{- end }}
+          {{- if not (hasKey $extraEnv "RPCPORT") }}
+          - name: RPCPORT
+            value: {{ ternary "18232" "8232" (eq (include "zcash-stack.testnet" .) "true") | quote }}
+          {{- end }}
+          {{- include "zcash-stack.rpcCredentialEnv" (dict "secret" $rpcSecret "credentials" $credentials "overrides" $extraEnv "userEnv" "RPCUSER" "passwordEnv" "RPCPASSWORD") | nindent 10 }}
+          {{- end }}
           {{- with .Values.lightwalletd.ingest.workers }}
           # zr7+: concurrent block-prefetch workers (parallel catch-up).
           - name: LWD_INGEST_WORKERS
@@ -90,8 +130,11 @@ spec:
         volumeMounts:
         - name: data
           mountPath: /srv/lightwalletd/db_volume
+        {{- if $configKey }}
         - name: config
           mountPath: /srv/lightwalletd/conf
+          readOnly: true
+        {{- end }}
         {{- if .Values.lightwalletd.probes.startup.enabled }}
         startupProbe:
           {{- if eq .Values.lightwalletd.probes.startup.type "grpc" }}
@@ -138,10 +181,15 @@ spec:
         {{- end }}
         resources:
           {{- toYaml .Values.lightwalletd.resources | nindent 10 }}
+      {{- if $configKey }}
       volumes:
       - name: config
-        configMap:
-          name: {{ .Values.lightwalletd.name }}-config
+        secret:
+          secretName: {{ $rpcSecret | quote }}
+          items:
+            - key: {{ $configKey | quote }}
+              path: zcash.conf
+      {{- end }}
   volumeClaimTemplates:
   - metadata:
       name: data
@@ -154,4 +202,5 @@ spec:
       {{- if .Values.lightwalletd.storageClassName }}
       storageClassName: {{ .Values.lightwalletd.storageClassName }}
       {{- end }}
+      {{- include "zcash-stack.pvcDataSource" .Values.lightwalletd | nindent 6 }}
 {{- end }}

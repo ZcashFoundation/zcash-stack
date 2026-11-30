@@ -1,0 +1,15 @@
+zebra:
+  testnet: true
+  initSnapshot:
+    enabled: true
+    # ZF archives are rooted at state/. The resumable downloader verifies SHA-256.
+    compression: zstd
+    stripComponents: 0
+    resumable: true
+  volumes:
+    data:
+      size: 60Gi
+lightwalletd:
+  volumes:
+    data:
+      size: 40Gi

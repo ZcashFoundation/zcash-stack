@@ -21,6 +21,7 @@ spec:
       labels:
         app: {{ .Values.grpcweb.name }}
     spec:
+      {{- include "zcash-stack.scheduling" .Values.grpcweb | nindent 6 }}
       {{- include "zcash-stack.topologySpread" (dict "cfg" .Values.grpcweb.topologySpread "name" .Values.grpcweb.name) | nindent 6 }}
       {{- include "zcash-stack.imagePullSecrets" $ | nindent 6 }}
       containers:

@@ -1,0 +1,13 @@
+rpc:
+  credentials:
+    rpcUser: e2e
+    rpcPassword: e2e-local-only
+zebra:
+  enabled: true
+lightwalletd:
+  enabled: true
+gatewayApi:
+  enabled: true
+  grpc:
+    lightwalletd:
+      enabled: true

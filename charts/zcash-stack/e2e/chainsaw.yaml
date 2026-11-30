@@ -1,0 +1,23 @@
+apiVersion: chainsaw.kyverno.io/v1alpha2
+kind: Configuration
+metadata:
+  name: zcash-stack-e2e
+spec:
+  namespace:
+    template:
+      metadata:
+        labels:
+          zcash-stack-e2e/run: ($values.runId)
+  timeouts:
+    cleanup: 3m
+    exec: 30s
+  execution:
+    parallel: 1
+  report:
+    format: JUNIT-STEP
+  error:
+    catch:
+      - events: {}
+      - describe: {apiVersion: v1, kind: Pod}
+      - podLogs: {selector: app, tail: 60}
+      - get: {apiVersion: gateway.networking.k8s.io/v1, kind: GRPCRoute}

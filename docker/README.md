@@ -15,7 +15,7 @@ Let's start with an overview of each component in a basic Zcash stack, and a sum
 In the diagram above, we see several important infrastructure components, including:
 
 - **Core node software**, namely:
-    - [*Zebra*](https://zfnd.org/zebra/) is an independent, Rust-based implementation of the Zcash node software, developed by the Zcash Foundation. It is designed for security, correctness, and performance. Zebra fully validates the Zcash blockchain, handles peer-to-peer networking, and implements consensus rules, making it suitable for running validator nodes and contributing to the decentralization and resilience of the Zcash network.
+    - [*Zebra*](https://github.com/ZcashFoundation/zebra) is an independent, Rust-based implementation of the Zcash node software, developed by the Zcash Foundation. It is designed for security, correctness, and performance. Zebra fully validates the Zcash blockchain, handles peer-to-peer networking, and implements consensus rules, making it suitable for running validator nodes and contributing to the decentralization and resilience of the Zcash network.
 - **Light wallet interface**, such as one of the following:
     - [*Zaino*](https://github.com/zingolabs/zaino) is a lightweight codebase in Go for building Zcash-related infrastructure. Its design emphasizes clear interfaces and extensibility, making it an interface between Zebra node software and lightwallets, auditing services, and other ecosystem tools.
     - [*Lightwalletd*](https://github.com/zcash/lightwalletd) is a backend service that provides a bandwidth-efficient interface to the Zcash blockchain for light wallets and any other client application that needs to interface with the blockchain without storing its entirety locally.

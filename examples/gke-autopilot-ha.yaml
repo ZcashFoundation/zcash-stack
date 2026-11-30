@@ -1,15 +1,18 @@
-# GKE Autopilot - high-availability values. 2 replicas per serving workload.
-# Prerequisites (see chart README):
-#   - ingress-nginx, cert-manager + examples/cluster-issuer.yaml
-#   - kubectl apply -f examples/storageclasses/gke-hyperdisk.yaml
-
+# GKE Autopilot with two replicas per serving workload.
+# Apply storageclasses/gke-hyperdisk-sync.yaml. The Gateway must allow Routes
+# from the release namespace. Set its parent reference and the public DNS name.
 zebra:
   enabled: true
   replicas: 2
-  storageClassName: zcash-chainstate-hyperdisk
-  # Bootstrap each replica from a snapshot (restore is resumable).
+  computeClass: Performance
+  nodeSelector:
+    cloud.google.com/machine-family: c3
+  storageClassName: zcash-hyperdisk-sync
   initSnapshot:
-    enabled: true
+    # Set your HTTPS archive URL and its publisher-provided SHA-256 before enabling.
+    enabled: false
+    resumable: true
+    sha256: ""
 
 lightwalletd:
   enabled: true
@@ -19,18 +22,16 @@ lightwalletd:
   volumes:
     data:
       size: 40Gi
-  ingress:
-    enabled: true
-    className: nginx
-    hosts:
-      - REPLACE_WITH_YOUR_DOMAIN
-    tls:
-      enabled: true
-      # Validate with staging first (untrusted cert, generous rate limits),
-      # then switch to letsencrypt-prod.
-      clusterIssuer: letsencrypt-staging
 
-rpc:
-  credentials:
-    rpcUser: changeThisPossibly
-    rpcPassword: toYourLiking123
+gatewayApi:
+  enabled: true
+  parentRefs:
+    - name: zcash
+      namespace: gateway-system
+      sectionName: https
+  grpc:
+    lightwalletd:
+      enabled: true
+      hostnames: [wallet.example.com]
+      envoyGateway:
+        requestTimeout: 0s

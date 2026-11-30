@@ -1,4 +1,4 @@
-# Provisioned-IOPS StorageClass for chain state on GKE (Hyperdisk Balanced).
+# Legacy class name for existing releases. For new installs, see the sync and steady classes.
 # Apply once:  kubectl apply -f gke-hyperdisk.yaml
 # Reference:   zebra.storageClassName: zcash-chainstate-hyperdisk
 # Requires a Hyperdisk-capable machine family (most N4/C3/C4); else use gke-pdssd.yaml.

@@ -34,10 +34,7 @@ spec:
       {{- /* The image starts as root and setpriv-drops to 10001, so no runAsUser here. */}}
       {{- include "zcash-stack.podSecurityContext" (dict "uid" 10001 "global" .Values.global) | nindent 6 }}
       {{- include "zcash-stack.topologySpread" (dict "cfg" .Values.zakura.topologySpread "name" .Values.zakura.name) | nindent 6 }}
-      {{- with .Values.zakura.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "zcash-stack.scheduling" .Values.zakura | nindent 6 }}
       {{- include "zcash-stack.imagePullSecrets" $ | nindent 6 }}
       initContainers:
       {{- if and .Values.zakura.p2pPublic.enabled (eq .Values.zakura.p2pPublic.externalAddrFrom "nodeExternalIP") }}

@@ -377,3 +377,78 @@ imagePullSecrets:
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{- define "zcash-stack.scheduling" -}}
+{{- $selector := deepCopy (.nodeSelector | default dict) -}}
+{{- with .computeClass -}}
+{{- if and (hasKey $selector "cloud.google.com/compute-class") (ne (get $selector "cloud.google.com/compute-class") .) -}}
+{{- fail "computeClass conflicts with nodeSelector.cloud.google.com/compute-class" -}}
+{{- end -}}
+{{- $_ := set $selector "cloud.google.com/compute-class" . -}}
+{{- end -}}
+{{- with $selector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{- define "zcash-stack.pvcRetention" -}}
+{{- with . }}
+persistentVolumeClaimRetentionPolicy:
+  whenDeleted: {{ .whenDeleted | default "Retain" }}
+  whenScaled: {{ .whenScaled | default "Retain" }}
+{{- end }}
+{{- end -}}
+
+{{- define "zcash-stack.pvcDataSource" -}}
+{{- $initSnapshot := .initSnapshot | default dict -}}
+{{- with .volumes.data.dataSource -}}
+{{- if $initSnapshot.enabled -}}
+{{- fail "volumes.data.dataSource and initSnapshot.enabled cannot be used together" -}}
+{{- end }}
+dataSource:
+  apiGroup: {{ ternary .apiGroup "snapshot.storage.k8s.io" (hasKey . "apiGroup") | quote }}
+  kind: {{ .kind | default "VolumeSnapshot" }}
+  name: {{ required "volumes.data.dataSource.name is required" .name | quote }}
+{{- end }}
+{{- end -}}
+
+{{- define "zcash-stack.rpcCredentialEnv" -}}
+{{- $overrides := .overrides | default dict -}}
+{{- if not (hasKey $overrides .userEnv) }}
+- name: {{ .userEnv }}
+  {{- if .secret }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret | quote }}
+      key: {{ .credentials.usernameKey | quote }}
+  {{- else }}
+  value: "unused"
+  {{- end }}
+{{- end }}
+{{- if not (hasKey $overrides .passwordEnv) }}
+- name: {{ .passwordEnv }}
+  {{- if .secret }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ .secret | quote }}
+      key: {{ .credentials.passwordKey | quote }}
+  {{- else }}
+  value: "unused"
+  {{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "zcash-stack.rpcSecretName" -}}
+{{- with .Values.rpc.credentials -}}
+{{- if .existingSecret -}}
+{{ .existingSecret }}
+{{- else if or .rpcUser .rpcPassword -}}
+{{ printf "%s-node-rpc" $.Release.Name }}
+{{- end -}}
+{{- end -}}
+{{- end -}}

@@ -1,0 +1,83 @@
+suite: Zebra pod placement and inbound P2P
+templates:
+  - zebra-statefulset.yaml
+  - zebra-configmap.yaml
+  - zebra-p2p-lb-service.yaml
+tests:
+  - it: renders env values, node selectors, ComputeClass, and tolerations
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.additionalEnv:
+        RUST_LOG: debug
+        FEATURE_TOGGLE: true
+      zebra.computeClass: Performance
+      zebra.nodeSelector:
+        node.kubernetes.io/instance-type: n4-standard-8
+      zebra.tolerations:
+        - {key: dedicated, operator: Equal, value: chain, effect: NoSchedule}
+    asserts:
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            cloud.google.com/compute-class: Performance
+            node.kubernetes.io/instance-type: n4-standard-8
+      - equal:
+          path: spec.template.spec.tolerations[0]
+          value: {key: dedicated, operator: Equal, value: chain, effect: NoSchedule}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUST_LOG, value: debug}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: FEATURE_TOGGLE, value: "true"}
+  - it: keeps extra environment with existing host IP detection
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.p2pPublic.enabled: true
+      zebra.additionalEnv.RUST_LOG: debug
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: RUST_LOG, value: debug}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZEBRA_NETWORK__EXTERNAL_ADDR, value: "$(NODE_PUBLIC_IP):8233"}
+  - it: pins the load balancer to ordinal zero of the configured StatefulSet
+    template: zebra-p2p-lb-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.name: validator
+      zebra.replicas: 3
+      zebra.p2pPublic: {enabled: true, externalAddrFrom: loadBalancer, externalIP: 203.0.113.10}
+    asserts:
+      - equal:
+          path: spec.selector
+          value: {app: validator, statefulset.kubernetes.io/pod-name: validator-0}
+  - it: only advertises the public load-balancer IP on ordinal zero with multiple replicas
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.name: validator
+      zebra.replicas: 3
+      zebra.p2pPublic: {enabled: true, externalAddrFrom: loadBalancer, externalIP: 203.0.113.10}
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: 'if \[ "\$POD_NAME" = "validator-0" \]; then\s+export ZEBRA_NETWORK__EXTERNAL_ADDR="203\.0\.113\.10:8233"'
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POD_NAME
+            valueFrom:
+              fieldRef: {fieldPath: metadata.name}
+  - it: retains the single-replica load-balancer selector
+    template: zebra-p2p-lb-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.p2pPublic: {enabled: true, externalAddrFrom: loadBalancer, externalIP: 203.0.113.10}
+    asserts:
+      - equal:
+          path: spec.selector
+          value: {app: zebra}

@@ -1,0 +1,175 @@
+suite: Gateway API and legacy Ingress
+release:
+  name: test
+templates:
+  - gateway-routes.yaml
+  - lightwalletd-ingress.yaml
+  - lightwalletd-service.yaml
+  - zaino-service.yaml
+tests:
+  - it: keeps public routes opt-in
+    template: gateway-routes.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: keeps legacy Ingress opt-in
+    template: lightwalletd-ingress.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: retains explicitly configured legacy Ingress
+    template: lightwalletd-ingress.yaml
+    set:
+      lightwalletd.ingress.enabled: true
+    asserts:
+      - isKind:
+          of: Ingress
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service
+          value: {name: lightwalletd, port: {number: 9067}}
+  - it: emits all configured routes and the optional Envoy policy
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    asserts:
+      - hasDocuments:
+          count: 9
+  - it: uses Gateway API v1 for every gRPC route
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    documentSelector:
+      path: kind
+      value: GRPCRoute
+      matchMany: true
+    asserts:
+      - isAPIVersion:
+          of: gateway.networking.k8s.io/v1
+  - it: honors per-route overrides for a named parent and hostname
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    set:
+      gatewayApi.grpc.zinderQuery.parentRefs:
+        - name: query-edge
+          namespace: gateways
+          sectionName: https
+    documentSelector:
+      path: metadata.name
+      value: test-zinder-query-grpc
+    asserts:
+      - equal:
+          path: spec.parentRefs[0]
+          value: {name: query-edge, namespace: gateways, sectionName: https}
+      - equal:
+          path: spec.hostnames[0]
+          value: query.example.com
+      - equal:
+          path: spec.rules[0].backendRefs[0]
+          value: {name: zinder, port: 9102}
+  - it: sends Cipherscan HTTP to the Zinder HTTP port
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-zinder-cipherscan-http
+    asserts:
+      - isKind:
+          of: HTTPRoute
+      - equal:
+          path: spec.rules[0].backendRefs[0]
+          value: {name: zinder, port: 9070}
+  - it: sends the WebZjs proxy prefix and frontend to their respective Services
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    documentSelector:
+      path: metadata.name
+      value: test-webzjs-http
+    asserts:
+      - equal:
+          path: spec.rules[0].matches[0].path
+          value: {type: PathPrefix, value: /mainnet}
+      - equal:
+          path: spec.rules[0].backendRefs[0].name
+          value: grpcweb
+      - equal:
+          path: spec.rules[0].timeouts.request
+          value: 0s
+      - lengthEqual:
+          path: spec.rules[0].matches
+          count: 1
+      - equal:
+          path: spec.rules[1].backendRefs[0].name
+          value: webzjs
+  - it: sends bare-host wallet calls to the proxy when a root route is set
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    set:
+      grpcweb.rootRoute: /mainnet
+    documentSelector:
+      path: metadata.name
+      value: test-webzjs-http
+    asserts:
+      - contains:
+          path: spec.rules[0].matches
+          content:
+            path: {type: PathPrefix, value: /cash.z.wallet.sdk.rpc.CompactTxStreamer}
+  - it: targets the lightwalletd route with the configured Envoy timeout
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    documentSelector:
+      path: kind
+      value: BackendTrafficPolicy
+    asserts:
+      - equal:
+          path: spec.targetRefs[0]
+          value: {group: gateway.networking.k8s.io, kind: GRPCRoute, name: test-lightwalletd-grpc}
+      - equal:
+          path: spec.timeout.http.requestTimeout
+          value: 0s
+  - it: uses common parents and hostnames on lightwalletd and honors its port
+    template: gateway-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.grpc.lightwalletd.enabled: true
+      gatewayApi.parentRefs: [{name: edge}]
+      gatewayApi.hostnames: [wallet.example.com]
+      lightwalletd.service.port: 9167
+    asserts:
+      - equal:
+          path: spec.parentRefs
+          value: [{name: edge}]
+      - equal:
+          path: spec.hostnames
+          value: [wallet.example.com]
+      - equal:
+          path: spec.rules[0].backendRefs[0]
+          value: {name: lightwalletd, port: 9167}
+  - it: uses the same configured port on the h2c Service
+    template: lightwalletd-service.yaml
+    set:
+      lightwalletd.service.port: 9167
+    asserts:
+      - equal:
+          path: spec.ports[0]
+          value: {appProtocol: kubernetes.io/h2c, port: 9167, protocol: TCP, targetPort: grpc}
+  - it: skips routes for disabled workloads
+    template: gateway-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.grpc.zaino.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: requires a Gateway parent for an enabled route
+    template: gateway-routes.yaml
+    set:
+      gatewayApi.enabled: true
+      gatewayApi.grpc.lightwalletd.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: gatewayApi.parentRefs or gatewayApi.grpc.lightwalletd.parentRefs is required

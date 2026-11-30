@@ -1,0 +1,206 @@
+suite: Zinder topology and node auth
+templates:
+  - zinder-workload.yaml
+  - zinder-service.yaml
+  - zebra-statefulset.yaml
+  - zebra-configmap.yaml
+tests:
+  - it: runs a standalone released StatefulSet under UID 10001
+    template: zinder-workload.yaml
+    set:
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://validator:8232
+    asserts:
+      - isKind:
+          of: StatefulSet
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [serve]
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 10001
+      - equal:
+          path: spec.volumeClaimTemplates[0].metadata.name
+          value: data
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__JSON_RPC_ADDR, value: "http://validator:8232"}
+  - it: exposes the upstream ports and identifies the gRPC protocols
+    template: zinder-service.yaml
+    set:
+      zinder.enabled: true
+    documentSelector:
+      path: metadata.name
+      value: zinder
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - {name: compat-grpc, port: 9067, targetPort: compat-grpc, appProtocol: kubernetes.io/h2c}
+            - {name: query-grpc, port: 9102, targetPort: query-grpc, appProtocol: kubernetes.io/h2c}
+            - {name: explorer-grpc, port: 9068, targetPort: explorer-grpc, appProtocol: kubernetes.io/h2c}
+            - {name: cipherscan-http, port: 9070, targetPort: cipherscan-http}
+            - {name: ops, port: 9108, targetPort: ops}
+  - it: runs PostgreSQL readers without claims or a local writer
+    template: zinder-workload.yaml
+    values:
+      - values/gateway-readers.yaml
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: spec.replicas
+          value: 2
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [serve, --readers-only, --topology, postgres]
+      - notExists:
+          path: spec.volumeClaimTemplates
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_POSTGRES__URL
+            valueFrom:
+              secretKeyRef: {name: zinder-postgres, key: reader-dsn}
+  - it: requires an image that supports PostgreSQL reader mode
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        postgres:
+          existingSecret: zinder-postgres
+    asserts:
+      - failedTemplate:
+          errorMessage: readersDeployment requires a PostgreSQL-capable Zinder image; set zinder.image.tag or repository
+  - it: requires a DSN Secret for readers
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        image:
+          tag: postgres-capable-test
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.postgres.existingSecret is required in readersDeployment mode
+  - it: mounts an externally managed cookie for a separate node
+    template: zinder-workload.yaml
+    set:
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://validator:8232
+      zinder.node.cookieSecret: {name: validator-cookie, key: current-cookie}
+    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: node-cookie
+            secret:
+              defaultMode: 288
+              secretName: validator-cookie
+              items: [{key: current-cookie, path: .cookie}]
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__METHOD, value: cookie}
+  - it: shares Zebra's writable cookie with a Zinder sidecar and distinct claim
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.testnet: true
+      zebra.rpc.enableCookieAuth: true
+      zinder.enabled: true
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 1
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 10001
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsUser
+          value: 10001
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+          value: 10001
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: node-cookie, emptyDir: {}}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: node-cookie, mountPath: /var/run/auth}
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content: {name: node-cookie, mountPath: /var/run/auth, readOnly: true}
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content: {name: ZINDER_NODE__AUTH__PATH, value: /var/run/auth/.cookie}
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content: {name: ZINDER_NODE__JSON_RPC_ADDR, value: "http://127.0.0.1:18232"}
+      - equal:
+          path: spec.volumeClaimTemplates[1].metadata.name
+          value: zinder-data
+  - it: gives the paired StatefulSet one shared retention policy
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.enableCookieAuth: true
+      zinder.enabled: true
+      zinder.persistentVolumeClaimRetentionPolicy.whenDeleted: Delete
+    asserts:
+      - equal:
+          path: spec.persistentVolumeClaimRetentionPolicy
+          value: {whenDeleted: Delete, whenScaled: Retain}
+  - it: points the paired Zinder Service at Zebra pods
+    template: zinder-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.name: validator
+      zebra.rpc.enableCookieAuth: true
+      zinder.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec.selector.app
+          value: validator
+  - it: does not render a second StatefulSet in cookie-sharing mode
+    template: zinder-workload.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.enableCookieAuth: true
+      zinder.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: enables Zebra cookie auth at the shared directory
+    template: zebra-configmap.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.enableCookieAuth: true
+    asserts:
+      - matchRegex:
+          path: data["zebrad.toml"]
+          pattern: 'enable_cookie_auth = true\s+cookie_dir = "/var/run/auth"'
+  - it: rejects more than one standalone replica with its own store
+    template: zinder-service.yaml
+    set:
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://validator:8232
+      zinder.replicas: 2
+    asserts:
+      - failedTemplate:
+          errorPattern: supports one replica
+  - it: rejects a paired Zinder when Zebra has more than one replica
+    template: zinder-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.replicas: 2
+      zebra.rpc.enableCookieAuth: true
+      zinder.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: supports one replica

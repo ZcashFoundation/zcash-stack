@@ -23,7 +23,10 @@ data:
     cache_dir = "/var/cache/zebrad-cache"
     [rpc]
     listen_addr = "0.0.0.0:{{ if .Values.zebra.testnet }}18232{{ else }}8232{{ end }}"
-    enable_cookie_auth = false
+    enable_cookie_auth = {{ .Values.zebra.rpc.enableCookieAuth }}
+    {{- if .Values.zebra.rpc.enableCookieAuth }}
+    cookie_dir = "/var/run/auth"
+    {{- end }}
     parallel_cpu_threads = 0
     [metrics]
     endpoint_addr = "0.0.0.0:8080"
@@ -45,4 +48,7 @@ data:
     {{- end }}
     [tracing]
     use_color = false
+    {{- with .Values.zebra.extraConfig }}
+    {{- . | nindent 4 }}
+    {{- end }}
 {{- end }}

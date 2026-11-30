@@ -9,6 +9,7 @@ spec:
   replicas: {{ .Values.zaino.replicas }}
   podManagementPolicy: {{ .Values.zaino.podManagementPolicy | default "Parallel" }}
   minReadySeconds: {{ .Values.zaino.minReadySeconds | default 0 }}
+  {{- include "zcash-stack.pvcRetention" .Values.zaino.persistentVolumeClaimRetentionPolicy | nindent 2 }}
   updateStrategy:
     type: RollingUpdate
   selector:
@@ -19,6 +20,7 @@ spec:
       labels:
         app: {{ .Values.zaino.name }}
     spec:
+      {{- include "zcash-stack.scheduling" .Values.zaino | nindent 6 }}
       # The zingodevops/zaino image runs as its own user "container_user" (uid/gid 1000)
       # and refuses root; fsGroup 1000 makes the data PVC group-writable for it.
       enableServiceLinks: false
@@ -122,4 +124,5 @@ spec:
       {{- if .Values.zaino.storageClassName }}
       storageClassName: {{ .Values.zaino.storageClassName }}
       {{- end }}
+      {{- include "zcash-stack.pvcDataSource" .Values.zaino | nindent 6 }}
 {{- end }}

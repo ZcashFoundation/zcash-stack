@@ -1,0 +1,56 @@
+{{- $zinder := .Values.zinder }}
+{{- if and $zinder.enabled (not (include "zcash-stack.zinderPaired" .)) }}
+{{- $readers := eq $zinder.mode "readersDeployment" }}
+{{- if not (or $readers (eq $zinder.mode "singlePodStatefulSet")) }}
+{{- fail "zinder.mode must be singlePodStatefulSet or readersDeployment" }}
+{{- end }}
+{{- if and $readers (eq $zinder.image.repository "ghcr.io/zcashfoundation/zinder") (eq $zinder.image.tag "v0.28.0") }}
+{{- fail "readersDeployment requires a PostgreSQL-capable Zinder image; set zinder.image.tag or repository" }}
+{{- end }}
+{{- if and $readers $zinder.node.cookieSecret.name (not $zinder.node.rpcUrl) }}
+{{- fail "zinder.node.rpcUrl is required when readersDeployment uses a node cookie Secret" }}
+{{- end }}
+apiVersion: apps/v1
+kind: {{ ternary "Deployment" "StatefulSet" $readers }}
+metadata:
+  name: {{ $zinder.name }}
+spec:
+  replicas: {{ ternary 1 $zinder.replicas (kindIs "invalid" $zinder.replicas) }}
+  {{- if not $readers }}
+  serviceName: {{ $zinder.name }}-headless
+  {{- include "zcash-stack.pvcRetention" $zinder.persistentVolumeClaimRetentionPolicy | nindent 2 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      app: {{ $zinder.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $zinder.name }}
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      {{- include "zcash-stack.scheduling" $zinder | nindent 6 }}
+      {{- include "zcash-stack.topologySpread" (dict "cfg" $zinder.topologySpread "name" $zinder.name) | nindent 6 }}
+      {{- include "zcash-stack.imagePullSecrets" . | nindent 6 }}
+      containers:
+        {{- include "zcash-stack.zinderContainer" (dict "ctx" . "claimName" "data") | nindent 8 }}
+      volumes:
+        - name: zinder-tmp
+          emptyDir: {}
+        {{- if $zinder.node.cookieSecret.name }}
+        - name: node-cookie
+          secret:
+            secretName: {{ $zinder.node.cookieSecret.name | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ $zinder.node.cookieSecret.key | quote }}
+                path: .cookie
+        {{- end }}
+  {{- if not $readers }}
+  volumeClaimTemplates:
+    {{- include "zcash-stack.zinderClaim" (dict "zinder" $zinder "name" "data") | nindent 4 }}
+  {{- end }}
+{{- end }}
