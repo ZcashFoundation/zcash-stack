@@ -81,6 +81,14 @@ spec:
             type: PathPrefix
             value: {{ .path | quote }}
         {{- end }}
+        {{- if $proxy.rootRoute }}
+        - path:
+            type: PathPrefix
+            value: /cash.z.wallet.sdk.rpc.CompactTxStreamer
+        {{- end }}
+      # Wallet sync streams run for minutes; the Gateway default would cut them off.
+      timeouts:
+        request: 0s
       backendRefs:
         - name: {{ $proxy.name }}
           port: {{ $proxy.service.port }}

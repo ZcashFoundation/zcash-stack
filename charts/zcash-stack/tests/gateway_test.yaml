@@ -95,8 +95,28 @@ tests:
           path: spec.rules[0].backendRefs[0].name
           value: grpcweb
       - equal:
+          path: spec.rules[0].timeouts.request
+          value: 0s
+      - lengthEqual:
+          path: spec.rules[0].matches
+          count: 1
+      - equal:
           path: spec.rules[1].backendRefs[0].name
           value: webzjs
+  - it: sends bare-host wallet calls to the proxy when a root route is set
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    set:
+      grpcweb.rootRoute: /mainnet
+    documentSelector:
+      path: metadata.name
+      value: test-webzjs-http
+    asserts:
+      - contains:
+          path: spec.rules[0].matches
+          content:
+            path: {type: PathPrefix, value: /cash.z.wallet.sdk.rpc.CompactTxStreamer}
   - it: targets the lightwalletd route with the configured Envoy timeout
     template: gateway-routes.yaml
     values:
