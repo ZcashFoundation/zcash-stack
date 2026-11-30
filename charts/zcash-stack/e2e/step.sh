@@ -23,7 +23,8 @@ install() {
   owned_namespace
   local mode=$1 values=() attachment='{}' override objects
   if [[ "$E2E_NETWORK" == private ]]; then
-    values+=(-f "$E2E_DIR/../examples/zebra-private-testnet.yaml")
+    values+=(-f "$E2E_DIR/../examples/zebra-private-testnet.yaml"
+      -f "$E2E_DIR/../examples/dns-seeder-private-testnet.yaml")
   fi
   values+=(-f values.yaml -f "$E2E_DIR/networks/$E2E_NETWORK.yaml")
   if [[ "$mode" == gateway && -n "${E2E_EDGE:-}" ]]; then
@@ -390,7 +391,7 @@ seeder_peers() {
   [[ "$1" != tcp ]] || transport=(+tcp)
   expected="$(kubectl -n "$NAMESPACE" --request-timeout=10s get pods -l app=zebra -o json | jq -er '
     [.items[].status.podIP | strings] | sort
-    | if length == 3 then "NOERROR aa", (.[] | "seed.example.com. 300 IN A \(.)")
+    | if length == 3 then "NOERROR aa", (.[] | "seed.example.com. 600 IN A \(.)")
       else error("expected three Zebra pod addresses, got \(.)") end')" || return
   answer="$(seeder_dig "${transport[@]}" seed.example.com. A |
     { IFS= read -r status; printf '%s\n' "$status"; LC_ALL=C sort; })" || return

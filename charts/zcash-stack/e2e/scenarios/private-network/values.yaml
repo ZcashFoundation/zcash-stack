@@ -4,42 +4,11 @@ lightwalletd:
   enabled: false
 gatewayApi:
   enabled: false
+# step.sh loads examples/dns-seeder-private-testnet.yaml for this network.
 dnsSeeder:
   enabled: true
   # Zeeder resolves its initial peers once, so the test scales it up after the
   # Zebra pods are listening.
   replicas: 0
-  image:
-    repository: zfnd/zeeder
-    tag: "1.9.0"
-    hash: 0f37c0c3cf1fb75b9a11e6246cc342c107c4c3d9434e8b3e3eb71f8ade3e5bb5
-  service:
-    type: ClusterIP
-  zones:
-    mainnet:
-      enabled: false
-    testnet:
-      enabled: false
   # Ready only once all three Zebra nodes are servable.
   readyThreshold: 3
-  # testnet_parameters copies zebra.extraConfig in examples/zebra-private-testnet.yaml,
-  # and initial_testnet_peers copies zebra.initialPeers in e2e/networks/private.yaml.
-  config: |
-    [zones.testnet]
-    domain = "seed.example.com"
-    nameserver = "ns.example.com"
-    ttl = 300
-    initial_testnet_peers = [
-        "zebra-0.zebra-service:18233",
-        "zebra-1.zebra-service:18233",
-        "zebra-2.zebra-service:18233",
-    ]
-
-    [zones.testnet.testnet_parameters]
-    network_name = "PrivateTestnet"
-    network_magic = [90, 70, 84, 49]
-    slow_start_interval = 0
-    disable_pow = true
-
-    [zones.testnet.testnet_parameters.activation_heights]
-    NU6 = 1

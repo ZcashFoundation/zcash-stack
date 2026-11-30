@@ -645,10 +645,10 @@ Envoy Service. The suite needs permission to manage the run's namespaces and
 chart resources, read the Gateway and Envoy Deployment and Service, and forward
 the port in `envoy-gateway-system`. The runner accepts `--edge` only on kind.
 
-Values apply in this order: private Testnet example (when selected), scenario,
-network, kind Gateway defaults, resolved snapshot, and your `--values` files in
-command-line order. If you interrupt an existing-context run, copy the printed
-`kubectl --context … delete namespace
+Values apply in this order: private Testnet and seeder examples (when selected),
+scenario, network, kind Gateway defaults, resolved snapshot, and your `--values`
+files in command-line order. If you interrupt an existing-context run, copy the
+printed `kubectl --context … delete namespace
 -l zcash-stack-e2e/run=…` command to remove its namespaces and releases.
 
 ### Existing releases
@@ -722,10 +722,10 @@ The read-only scenarios need these permissions in the release's namespace:
   Chainsaw checks that each node reports both siblings as peers, that all three share genesis
   and the mined tip, and agree on a new block after one node is replaced. The
   replacement keeps the same volume claim and loads the previous tip from disk.
-  The scenario then starts Zeeder 1.9.0 with the network's parameters in a
-  [config file](#dns-seeder-config-file). It checks that Zeeder reports three
-  servable peers, and that its A answers over UDP and TCP list exactly the three
-  Zebra pod addresses. This scenario skips Gateway and lightwalletd.
+  The scenario then starts the [seeder example](examples/dns-seeder-private-testnet.yaml)
+  with namespace-relative peers. It checks that Zeeder reports three servable
+  peers, and that its A answers over UDP and TCP list exactly the three Zebra
+  pod addresses. This scenario skips Gateway and lightwalletd.
 - **Seeder** checks Zeeder's `/health` endpoint and a ClusterIP Service from a
   client pod. It checks authoritative SOA and NS records and an out-of-zone
   `REFUSED` response over both UDP and TCP. The scenario disables the
