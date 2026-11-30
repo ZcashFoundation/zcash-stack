@@ -60,6 +60,7 @@ for scenario in "${scenarios[@]}"; do
     private-network:private) ;;
     private-network:*) fail "private-network requires --network private" ;;
     *:private) fail "--network private requires the private-network scenario" ;;
+    seeder:testnet) fail "the seeder scenario does not use a network; omit --network" ;;
     gateway-lightwalletd:*) needs_gateway=true ;;
   esac
   dirs+=("$dir")

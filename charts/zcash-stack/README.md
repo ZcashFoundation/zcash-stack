@@ -631,7 +631,7 @@ command-line order. If you interrupt an existing-context run, copy the printed
   dispatch **Chart tests** with `testnet` in the Zcash Foundation repository to
   use the larger runner.
 - **Private Testnet** uses the [three-node example](examples/zebra-private-testnet.yaml).
-  Chainsaw checks that all three nodes connect to their siblings, share genesis
+  Chainsaw checks that each node reports both siblings as peers, that all three share genesis
   and the mined tip, and agree on a new block after one node is replaced. The
   replacement keeps the same volume claim and loads the previous tip from disk.
   This scenario skips Gateway and lightwalletd.

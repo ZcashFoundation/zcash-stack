@@ -93,10 +93,28 @@ spec:
               metadata:
                 name: zebra-data-zebra-0
                 uid: ($claimUid)
+        - script:
+            content: kubectl -n "$NAMESPACE" get pod zebra-0 -o jsonpath='{.metadata.uid}'
+            outputs:
+              - name: replacementUid
+                value: (trim_space($stdout))
         - description: Zebra loaded the mined tip from disk during startup.
           script:
             env: [{name: HASH, value: ($minedHash)}]
             content: exec ../../step.sh private-cache-tip 5 "$HASH"
+        - description: >-
+            That log came from the replacement's first Zebra start. A restarted
+            container could have synced the tip from its peers first.
+          assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                name: zebra-0
+                uid: ($replacementUid)
+              status:
+                (containerStatuses[?name == 'zebra']):
+                  - restartCount: 0
         - script:
             timeout: 2m
             env: [{name: HASH, value: ($minedHash)}]

@@ -21,3 +21,22 @@ tests:
       - notExists:
           path: spec.externalTrafficPolicy
         documentIndex: 1
+  - it: keeps the external traffic policy on a mixed LoadBalancer Service
+    asserts:
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Cluster
+  - it: keeps the external traffic policy on split NodePort Services
+    set:
+      dnsSeeder.service.type: NodePort
+      dnsSeeder.service.singleMixedService: false
+      dnsSeeder.service.externalTrafficPolicy: Local
+    asserts:
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+        documentIndex: 0
+      - equal:
+          path: spec.externalTrafficPolicy
+          value: Local
+        documentIndex: 1

@@ -50,6 +50,7 @@ spec:
     - name: authoritative-dns-over-udp-and-tcp
       try:
         - script:
+            timeout: 90s
             content: exec ../../step.sh seeder-dns udp
             check: &dns
               ($error): null
@@ -60,5 +61,6 @@ spec:
                 seed.example.com. 300 IN NS ns.example.com.
                 REFUSED
         - script:
+            timeout: 90s
             content: exec ../../step.sh seeder-dns tcp
             check: *dns

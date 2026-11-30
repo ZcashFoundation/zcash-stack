@@ -167,7 +167,8 @@ private_mesh() {
       [.items[] | select(.metadata.name != $pod) | .status.podIP | strings] | unique
     ' <<<"$pods")" || return
     peers="$(rpc getpeerinfo '[]' "$pod")" || return
-    # getpeerinfo can still report a replaced pod's old IP as connected.
+    # getpeerinfo lists recently live peers, so it can still report a replaced pod's
+    # old IP, and a current IP whose link has stalled. Shared tips prove propagation.
     jq -e --arg pod "$pod" --argjson siblings "$siblings" '
       [.result[] | select(.connection_state == "connected") | .addr | sub(":[0-9]+$"; "")] | unique as $connected
       | if ($siblings | length) == 2 and all($siblings[]; . as $ip | $connected | index($ip) != null)
