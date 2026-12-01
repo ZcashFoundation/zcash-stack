@@ -82,17 +82,10 @@ spec:
               value: [zebrad, start]
             - &env
               name: env
-              value:
-                - name: ZEBRA_NETWORK__NETWORK
-                  value: Regtest
-                - name: ZEBRA_STATE__DEBUG_STOP_AT_HEIGHT
-                  value: "10"
+              value: '(`[{"name": "ZEBRA_NETWORK__NETWORK", "value": "Regtest"}, {"name": "ZEBRA_STATE__DEBUG_STOP_AT_HEIGHT", "value": "10"}]`)'
             - &resources
               name: resources
-              value:
-                requests:
-                  cpu: 100m
-                  memory: 256Mi
+              value: '(`{"requests": {"cpu": "100m", "memory": "256Mi"}}`)'
             - &deadline
               name: deadlineSeconds
               value: 180

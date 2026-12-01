@@ -417,16 +417,18 @@ seeder_peers() {
   printf '%s\n' "$answer"
 }
 
-# Rejects a state-job env that sets the cache directory, which must stay the claim's mount path.
-state_env() {
-  local names name
-  read -ra names <<<"$1"
-  for name in "${names[@]}"; do
-    if [[ "$name" == ZEBRA_STATE__CACHE_DIR ]]; then
-      printf 'env sets ZEBRA_STATE__CACHE_DIR, but the state Job sets it to the claim mount path %s. Remove it from env.\n' "$2" >&2
-      return 1
-    fi
-  done
+# Renders and creates the stateJob PersistentVolumeClaim and Job from the chart template.
+state_job_apply() {
+  local name=$1 values_json=$2 files=()
+  [[ -z "${E2E_STATE_JOB:-}" ]] || files+=(-f "$E2E_STATE_JOB")
+  jq 'del(.. | select(. == null))
+    | del(.stateJob.resources[] | select(. == {}))
+    | del(.stateJob.resources | select(. == {}))' <<<"$values_json" |
+    helm template "$name" "$E2E_DIR/.." \
+      --namespace "$NAMESPACE" \
+      --show-only templates/state-job.yaml \
+      "${files[@]}" -f - |
+    kubectl -n "$NAMESPACE" create -f -
 }
 
 # Prints what the state-job template needs to import a ready VolumeSnapshot into the test
@@ -517,7 +519,7 @@ case "${1:-}" in
   advance) shift; advance "$@" ;;
   latest) retry 180 latest_at_height "$2" ;;
   range) retry 180 block_range "$2" "$3" ;;
-  state-env) state_env "$2" "$3" ;;
+  state-job-apply) state_job_apply "$2" "$3" ;;
   snapshot-source) snapshot_source "$2" "$3" ;;
   state-log) state_log "$2" ;;
   *) printf 'Unknown E2E helper action: %s\n' "${1:-<missing>}" >&2; exit 2 ;;

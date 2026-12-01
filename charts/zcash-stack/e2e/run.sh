@@ -184,6 +184,7 @@ trap 'interrupt 143' TERM
 export E2E_OVERRIDE_LIST="$work/overrides"
 printf '%s\n' "${overrides[@]}" >"$E2E_OVERRIDE_LIST"
 export E2E_SNAPSHOT_VALUES="$work/snapshot.json"
+export E2E_STATE_JOB="$state_job"
 
 if [[ "$network" == testnet && -z "$namespace" ]]; then
   snapshot="$(

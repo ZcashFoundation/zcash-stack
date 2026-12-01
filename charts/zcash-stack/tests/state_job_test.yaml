@@ -1,0 +1,142 @@
+suite: State Job on cloned VolumeSnapshot
+templates:
+  - state-job.yaml
+tests:
+  - it: keeps stateJob opt-in under defaults
+    template: state-job.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: renders the cloned PVC and state Job with mountPath and scheduling
+    template: state-job.yaml
+    set:
+      global.imagePullSecrets: [registry-secret]
+      stateJob:
+        enabled: true
+        name: cached-state-check
+        snapshot: zebra-tip
+        size: 800Gi
+        storageClass: standard-rwo
+        image: ghcr.io/zcashfoundation/zebra-tests@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        args: [nextest, run]
+        mountPath: /var/cache/zebra
+        env:
+          - name: ZEBRA_NETWORK__NETWORK
+            value: Mainnet
+          - name: API_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: api-secret
+                key: token
+        resources:
+          requests:
+            cpu: "4"
+            memory: 16Gi
+        deadlineSeconds: 1800
+        computeClass: Performance
+    asserts:
+      - documentIndex: 0
+        isKind:
+          of: PersistentVolumeClaim
+      - documentIndex: 0
+        equal:
+          path: metadata.name
+          value: cached-state-check
+      - documentIndex: 0
+        equal:
+          path: spec.storageClassName
+          value: standard-rwo
+      - documentIndex: 0
+        equal:
+          path: spec.resources.requests.storage
+          value: 800Gi
+      - documentIndex: 0
+        equal:
+          path: spec.dataSource
+          value:
+            apiGroup: snapshot.storage.k8s.io
+            kind: VolumeSnapshot
+            name: zebra-tip
+      - documentIndex: 1
+        isKind:
+          of: Job
+      - documentIndex: 1
+        equal:
+          path: spec.activeDeadlineSeconds
+          value: 1800
+      - documentIndex: 1
+        equal:
+          path: spec.template.spec.enableServiceLinks
+          value: false
+      - documentIndex: 1
+        equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - documentIndex: 1
+        equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: registry-secret}]
+      - documentIndex: 1
+        equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            cloud.google.com/compute-class: Performance
+      - documentIndex: 1
+        equal:
+          path: spec.template.spec.containers[0].args
+          value: [nextest, run]
+      - documentIndex: 1
+        equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: ZEBRA_STATE__CACHE_DIR
+              value: /var/cache/zebra
+            - name: ZEBRA_NETWORK__NETWORK
+              value: Mainnet
+            - name: API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: api-secret
+                  key: token
+      - documentIndex: 1
+        equal:
+          path: spec.template.spec.containers[0].volumeMounts[0].mountPath
+          value: /var/cache/zebra
+  - it: rejects ZEBRA_STATE__CACHE_DIR in stateJob.env
+    template: state-job.yaml
+    set:
+      stateJob:
+        enabled: true
+        snapshot: zebra-tip
+        size: 10Gi
+        storageClass: standard-rwo
+        image: ghcr.io/zcashfoundation/zebra:latest
+        env:
+          - name: ZEBRA_STATE__CACHE_DIR
+            value: /other/path
+    asserts:
+      - failedTemplate:
+          errorMessage: stateJob.env must not set ZEBRA_STATE__CACHE_DIR; set stateJob.mountPath instead
+  - it: rejects cross-namespace snapshot references in stateJob.snapshot
+    template: state-job.yaml
+    set:
+      stateJob:
+        enabled: true
+        snapshot: zebra-mainnet/zebra-tip
+        size: 10Gi
+        storageClass: standard-rwo
+        image: ghcr.io/zcashfoundation/zebra:latest
+    asserts:
+      - failedTemplate:
+          errorMessage: stateJob.snapshot must name a VolumeSnapshot in the release namespace; import cross-namespace snapshots first
+  - it: requires stateJob.image when enabled
+    template: state-job.yaml
+    set:
+      stateJob:
+        enabled: true
+        snapshot: zebra-tip
+        size: 10Gi
+        storageClass: standard-rwo
+    asserts:
+      - failedTemplate:
+          errorMessage: stateJob.image is required when stateJob.enabled is true

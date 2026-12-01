@@ -1164,3 +1164,28 @@ webzjs:
       clusterIssuer: letsencrypt-prod
       secretName: ""
       sslRedirect: "true"
+
+
+# One-shot Job running a container against a PersistentVolumeClaim cloned from a
+# ready VolumeSnapshot in the release namespace.
+stateJob:
+  enabled: false
+  name: state-job
+  image: ""
+  imagePullSecrets: []
+  # Empty runs the image's default command.
+  args: []
+  mountPath: /home/zebra/.cache/zebra
+  # Extra env entries. Must not set ZEBRA_STATE__CACHE_DIR (always set to mountPath).
+  env: []
+  resources: {}
+  deadlineSeconds: 3600
+  backoffLimit: 0
+  nodeSelector: {}
+  tolerations: []
+  computeClass: ""
+  # Ready VolumeSnapshot in the release namespace, PVC size (e.g. status.restoreSize),
+  # and StorageClass matching the snapshot's CSI driver.
+  snapshot: ""
+  size: ""
+  storageClass: ""

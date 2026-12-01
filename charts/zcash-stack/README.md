@@ -723,19 +723,36 @@ The read-only scenarios need these permissions in the release's namespace:
 
 ### Jobs on cloned state
 
-The `state-job` scenario runs one container as a Kubernetes Job on a clone of
-an existing VolumeSnapshot, such as a snapshot of a synced Zebra volume. It
-only reads the source snapshot, which can be in any namespace. Pass the
-cluster's context and a file with the Job's inputs:
+The opt-in `stateJob` template (`templates/state-job.yaml`) renders a
+PersistentVolumeClaim cloned from a ready `VolumeSnapshot` in the same
+namespace alongside a `batch/v1` Job. It can be rendered or installed directly
+with Helm and `kubectl` without Chainsaw (set `stateJob.enabled: true`,
+`stateJob.snapshot`, `stateJob.size`, `stateJob.storageClass`, and
+`stateJob.image`), or exercised through the `state-job` Chainsaw scenario:
+
+```bash
+helm template state-job charts/zcash-stack \
+  --namespace zebra-tests \
+  --show-only templates/state-job.yaml \
+  -f state-job-values.yaml \
+  --set stateJob.enabled=true \
+  --set stateJob.snapshot=zebra-tip \
+  --set stateJob.size=800Gi \
+  --set stateJob.storageClass=standard-rwo \
+  --set stateJob.image=registry.example.com/zebra-tests@sha256:<64 hex digits> \
+  | kubectl -n zebra-tests create -f -
+```
+
+When using the Chainsaw runner against a cross-namespace snapshot
+(`NAMESPACE/NAME`), the `state-job` scenario imports the snapshot handle with
+`deletionPolicy: Retain` and invokes the same `stateJob` chart template:
 
 ```bash
 mise run e2e -- --context NAME --state-job rpc-get-block.yaml state-job
 ```
 
-This file runs Zebra's `stateful::rpc::rpc_get_block_from_cached_state` test
-on a snapshot of a synced Mainnet node. It uses Zebra's `tests` image with the
-image's default command, the `ci-stateful` nextest profile, and a filter for
-that one test, as Zebra's CI does:
+The input file runs Zebra's `stateful::rpc::rpc_get_block_from_cached_state`
+test on a snapshot of a synced Mainnet node using Zebra's `tests` image:
 
 ```yaml
 stateJob:
