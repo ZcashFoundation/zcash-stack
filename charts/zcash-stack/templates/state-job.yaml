@@ -1,0 +1,92 @@
+{{- if .Values.stateJob.enabled }}
+{{- $job := .Values.stateJob }}
+{{- $name := $job.name | default "state-job" }}
+{{- $image := required "stateJob.image is required when stateJob.enabled is true" $job.image }}
+{{- $snapshot := required "stateJob.snapshot is required when stateJob.enabled is true" $job.snapshot }}
+{{- if contains "/" $snapshot }}
+{{- fail "stateJob.snapshot must name a VolumeSnapshot in the release namespace; import cross-namespace snapshots first" }}
+{{- end }}
+{{- $size := required "stateJob.size is required when stateJob.enabled is true" $job.size }}
+{{- $storageClass := required "stateJob.storageClass is required when stateJob.enabled is true" $job.storageClass }}
+{{- $mountPath := $job.mountPath | default "/home/zebra/.cache/zebra" }}
+{{- range ($job.env | default list) }}
+{{- if eq .name "ZEBRA_STATE__CACHE_DIR" }}
+{{- fail "stateJob.env must not set ZEBRA_STATE__CACHE_DIR; set stateJob.mountPath instead" }}
+{{- end }}
+{{- end }}
+{{- $pullSecrets := dict "Values" (dict "global" (dict "imagePullSecrets" (concat (.Values.global.imagePullSecrets | default list) ($job.imagePullSecrets | default list))) "imageCredentials" .Values.imageCredentials) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ $storageClass | quote }}
+  resources:
+    requests:
+      storage: {{ $size | quote }}
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: {{ $snapshot | quote }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+spec:
+  backoffLimit: {{ $job.backoffLimit | default 0 }}
+  activeDeadlineSeconds: {{ $job.deadlineSeconds | default 3600 }}
+  template:
+    metadata:
+      # Prints pod logs in Chainsaw failure collection and lets callers select by app label.
+      labels:
+        app: {{ $name }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      # A Service named zebra adds ZEBRA_* variables that Zebra rejects as config.
+      enableServiceLinks: false
+      {{- with (include "zcash-stack.imagePullSecrets" $pullSecrets) }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- with (include "zcash-stack.scheduling" $job) }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      # No fsGroup: changing the group walks the whole volume before the container starts.
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: state
+          image: {{ $image | quote }}
+          {{- with $job.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          env:
+            - name: ZEBRA_STATE__CACHE_DIR
+              value: {{ $mountPath | quote }}
+            {{- with $job.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with $job.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # The Zebra image's entrypoint chowns the state as root, then drops to its own user.
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - NET_RAW
+          volumeMounts:
+            - name: state
+              mountPath: {{ $mountPath | quote }}
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ $name | quote }}
+{{- end }}

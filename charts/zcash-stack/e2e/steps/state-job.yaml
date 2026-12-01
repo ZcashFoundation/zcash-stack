@@ -22,15 +22,6 @@ spec:
     - name: mountPath
       value: /home/zebra/.cache/zebra
   try:
-    # Kubernetes uses the last of duplicate env names, so a caller's value would win.
-    - description: The Job's env leaves ZEBRA_STATE__CACHE_DIR to mountPath.
-      script:
-        env:
-          - name: ENV_NAMES
-            value: (join(' ', ($env || `[]`)[].name))
-          - name: MOUNT_PATH
-            value: ($mountPath)
-        content: exec ../../step.sh state-env "$ENV_NAMES" "$MOUNT_PATH"
     - description: The source snapshot is ready, and the StorageClass can restore it.
       script:
         env:
@@ -72,64 +63,15 @@ spec:
             volumeSnapshotClassName: ($source.volumeSnapshotClassName)
             source:
               volumeSnapshotContentName: (join('-', ['zcash-stack-e2e', to_lower($values.runId), $name]))
-    - create:
-        resource:
-          apiVersion: v1
-          kind: PersistentVolumeClaim
-          metadata:
-            name: ($name)
-          spec:
-            accessModes: [ReadWriteOnce]
-            storageClassName: ($storageClass)
-            resources:
-              requests:
-                storage: ($source.restoreSize)
-            dataSource:
-              apiGroup: snapshot.storage.k8s.io
-              kind: VolumeSnapshot
-              name: ($name)
-    - create:
-        resource:
-          apiVersion: batch/v1
-          kind: Job
-          metadata:
-            name: ($name)
-          spec:
-            backoffLimit: 0
-            activeDeadlineSeconds: ($deadlineSeconds)
-            template:
-              metadata:
-                # The suite's failure collection prints the logs of pods with an app label.
-                labels:
-                  app: ($name)
-              spec:
-                restartPolicy: Never
-                automountServiceAccountToken: false
-                # A Service named zebra adds ZEBRA_* variables that Zebra rejects as config.
-                enableServiceLinks: false
-                # No fsGroup: changing the group walks the whole volume before the container starts.
-                securityContext:
-                  seccompProfile:
-                    type: RuntimeDefault
-                containers:
-                  - name: state
-                    image: ($image)
-                    args: ($args)
-                    env: "([[{name: 'ZEBRA_STATE__CACHE_DIR', value: $mountPath}], $env][])"
-                    resources: ($resources)
-                    # The Zebra image's entrypoint chowns the state as root, then drops to its own user.
-                    securityContext:
-                      runAsUser: 0
-                      allowPrivilegeEscalation: false
-                      capabilities:
-                        drop: [NET_RAW]
-                    volumeMounts:
-                      - name: state
-                        mountPath: ($mountPath)
-                volumes:
-                  - name: state
-                    persistentVolumeClaim:
-                      claimName: ($name)
+    - description: Render and create the PersistentVolumeClaim and Job from the chart's stateJob template.
+      script:
+        timeout: 1m
+        env:
+          - name: JOB_NAME
+            value: ($name)
+          - name: STATE_JOB_JSON
+            value: "(to_string({stateJob: {enabled: `true`, name: $name, snapshot: $name, size: $source.restoreSize, storageClass: $storageClass, image: $image, mountPath: $mountPath, deadlineSeconds: $deadlineSeconds, args: ($args || `[]`), env: ($env || `[]`)[].{name: name, value: value}, resources: {requests: {cpu: $resources.requests.cpu, memory: $resources.requests.memory, \"ephemeral-storage\": $resources.requests.\"ephemeral-storage\"}, limits: {cpu: $resources.limits.cpu, memory: $resources.limits.memory, \"ephemeral-storage\": $resources.limits.\"ephemeral-storage\"}}}}))"
+        content: exec ../../step.sh state-job-apply "$JOB_NAME" "$STATE_JOB_JSON"
     - description: The Job finishes. Its deadline ends a run that never finishes.
       assert:
         timeout: 4h
