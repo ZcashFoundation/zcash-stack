@@ -545,6 +545,26 @@ Set `dnsSeeder.service.type: ClusterIP` to expose the DNS seeder within the
 cluster. The Service omits `externalTrafficPolicy` in this mode. By default,
 the Service is a LoadBalancer with both UDP and TCP on port 53.
 
+### DNS seeder pod annotations
+
+Set `dnsSeeder.podAnnotations` to add annotations to the seeder pods. Quote
+every value, because Kubernetes annotation values are strings:
+
+```yaml
+dnsSeeder:
+  podAnnotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+```
+
+This annotation stops the cluster autoscaler from removing the seeder's node
+during scale-down. Other evictions, such as `kubectl drain`, ignore it. To keep
+the seeder serving through those, run two or more replicas, which adds a
+PodDisruptionBudget.
+
+Changing the annotations restarts the seeder pods. The chart sets
+`checksum/config` from `dnsSeeder.config` and rejects that key in
+`dnsSeeder.podAnnotations`.
+
 ### DNS seeder config file
 
 Set `dnsSeeder.config` to the contents of a Zeeder TOML config file. The chart

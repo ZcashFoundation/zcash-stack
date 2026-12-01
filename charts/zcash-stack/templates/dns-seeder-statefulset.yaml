@@ -17,9 +17,17 @@ spec:
       app: {{ .Values.dnsSeeder.name }}
   template:
     metadata:
-      {{- with .Values.dnsSeeder.config }}
+      {{- if hasKey (.Values.dnsSeeder.podAnnotations | default dict) "checksum/config" }}
+      {{- fail "dnsSeeder.podAnnotations must not set checksum/config, which the chart sets from dnsSeeder.config" }}
+      {{- end }}
+      {{- if or .Values.dnsSeeder.config .Values.dnsSeeder.podAnnotations }}
       annotations:
+        {{- with .Values.dnsSeeder.config }}
         checksum/config: {{ . | sha256sum }}
+        {{- end }}
+        {{- with .Values.dnsSeeder.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
       labels:
         app: {{ .Values.dnsSeeder.name }}

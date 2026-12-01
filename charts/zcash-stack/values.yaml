@@ -803,6 +803,10 @@ dnsSeeder:
     externalTrafficPolicy: Cluster
     # GKE mixed TCP+UDP: cloud.google.com/l4-rbs: "enabled"
     annotations: {}
+  # Annotations on the seeder pods, e.g.
+  # cluster-autoscaler.kubernetes.io/safe-to-evict: "false". Quote every value.
+  # The chart sets checksum/config itself, so it is rejected here.
+  podAnnotations: {}
   # Extra ZEEDER__* overrides, e.g. ZEEDER__RATE_LIMIT__ENABLED: "true".
   env: {}
   # Zeeder TOML config file, passed with --config. The chart's ZEEDER__* settings
