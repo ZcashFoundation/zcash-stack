@@ -23,6 +23,11 @@ tests:
         env:
           - name: ZEBRA_NETWORK__NETWORK
             value: Mainnet
+          - name: API_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: api-secret
+                key: token
         resources:
           requests:
             cpu: "4"
@@ -88,6 +93,11 @@ tests:
               value: /var/cache/zebra
             - name: ZEBRA_NETWORK__NETWORK
               value: Mainnet
+            - name: API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: api-secret
+                  key: token
       - documentIndex: 1
         equal:
           path: spec.template.spec.containers[0].volumeMounts[0].mountPath

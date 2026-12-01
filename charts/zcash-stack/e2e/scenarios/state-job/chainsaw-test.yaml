@@ -20,6 +20,8 @@ spec:
               value: ($values.stateJob.storageClass)
             - name: image
               value: ($values.stateJob.image)
+            - name: mountPath
+              value: "($values.stateJob.mountPath || '/home/zebra/.cache/zebra')"
             # Without args, the image's default command runs.
             - name: args
               value: ($values.stateJob.args)
