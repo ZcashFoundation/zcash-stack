@@ -186,6 +186,18 @@ tests:
           content:
             name: lightwalletd-state
             mountPath: /var/cache/lightwalletd
+      - documentIndex: 2
+        equal:
+          path: spec.template.spec.initContainers[0].name
+          value: lightwalletd-cache-permissions
+      - documentIndex: 2
+        equal:
+          path: spec.template.spec.initContainers[0].args
+          value: [/var/cache/lightwalletd]
+      - documentIndex: 2
+        equal:
+          path: spec.template.spec.volumes[1].persistentVolumeClaim.claimName
+          value: cached-state-check-lwd
   - it: rejects cross-namespace snapshot references in stateJob.lightwalletdSnapshot
     template: state-job.yaml
     set:
