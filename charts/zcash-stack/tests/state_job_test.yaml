@@ -140,3 +140,94 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: stateJob.image is required when stateJob.enabled is true
+  - it: renders an optional cloned lightwalletd cache PVC and LWD_CACHE_DIR mount
+    template: state-job.yaml
+    set:
+      stateJob:
+        enabled: true
+        name: cached-state-check
+        snapshot: zebra-tip
+        size: 800Gi
+        storageClass: standard-rwo
+        lightwalletdSnapshot: lwd-tip
+        lightwalletdSize: 40Gi
+        lightwalletdMountPath: /var/cache/lightwalletd
+        image: ghcr.io/zcashfoundation/zebra-tests@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - hasDocuments:
+          count: 3
+      - documentIndex: 1
+        isKind:
+          of: PersistentVolumeClaim
+      - documentIndex: 1
+        equal:
+          path: metadata.name
+          value: cached-state-check-lwd
+      - documentIndex: 1
+        equal:
+          path: spec.resources.requests.storage
+          value: 40Gi
+      - documentIndex: 1
+        equal:
+          path: spec.dataSource.name
+          value: lwd-tip
+      - documentIndex: 2
+        isKind:
+          of: Job
+      - documentIndex: 2
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LWD_CACHE_DIR
+            value: /var/cache/lightwalletd
+      - documentIndex: 2
+        contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: lightwalletd-state
+            mountPath: /var/cache/lightwalletd
+  - it: rejects cross-namespace snapshot references in stateJob.lightwalletdSnapshot
+    template: state-job.yaml
+    set:
+      stateJob:
+        enabled: true
+        snapshot: zebra-tip
+        size: 10Gi
+        storageClass: standard-rwo
+        lightwalletdSnapshot: zcash-mainnet/lwd-tip
+        lightwalletdSize: 40Gi
+        image: ghcr.io/zcashfoundation/zebra:latest
+    asserts:
+      - failedTemplate:
+          errorMessage: stateJob.lightwalletdSnapshot must name a VolumeSnapshot in the release namespace; import cross-namespace snapshots first
+  - it: rejects LWD_CACHE_DIR in stateJob.env when lightwalletdSnapshot is set
+    template: state-job.yaml
+    set:
+      stateJob:
+        enabled: true
+        snapshot: zebra-tip
+        size: 10Gi
+        storageClass: standard-rwo
+        lightwalletdSnapshot: lwd-tip
+        lightwalletdSize: 40Gi
+        image: ghcr.io/zcashfoundation/zebra:latest
+        env:
+          - name: LWD_CACHE_DIR
+            value: /other/lwd
+    asserts:
+      - failedTemplate:
+          errorMessage: stateJob.env must not set LWD_CACHE_DIR; set stateJob.lightwalletdMountPath instead
+
+  - it: requires stateJob.lightwalletdSize when stateJob.lightwalletdSnapshot is set
+    template: state-job.yaml
+    set:
+      stateJob:
+        enabled: true
+        snapshot: zebra-tip
+        size: 10Gi
+        storageClass: standard-rwo
+        lightwalletdSnapshot: lwd-tip
+        image: ghcr.io/zcashfoundation/zebra:latest
+    asserts:
+      - failedTemplate:
+          errorMessage: stateJob.lightwalletdSize is required when stateJob.lightwalletdSnapshot is set

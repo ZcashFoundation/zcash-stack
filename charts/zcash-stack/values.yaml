@@ -1189,3 +1189,9 @@ stateJob:
   snapshot: ""
   size: ""
   storageClass: ""
+  # Optional companion lightwalletd compact-block cache VolumeSnapshot in the same namespace.
+  # Must not set LWD_CACHE_DIR in env when lightwalletdSnapshot is set.
+  lightwalletdMountPath: /home/zebra/.cache/lightwalletd
+  lightwalletdSnapshot: ""
+  lightwalletdSize: ""
+  lightwalletdStorageClass: ""

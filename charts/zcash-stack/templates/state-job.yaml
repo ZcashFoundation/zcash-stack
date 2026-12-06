@@ -9,9 +9,22 @@
 {{- $size := required "stateJob.size is required when stateJob.enabled is true" $job.size }}
 {{- $storageClass := required "stateJob.storageClass is required when stateJob.enabled is true" $job.storageClass }}
 {{- $mountPath := $job.mountPath | default "/home/zebra/.cache/zebra" }}
+{{- $lwdSnapshot := $job.lightwalletdSnapshot | default "" }}
+{{- $lwdMountPath := $job.lightwalletdMountPath | default "/home/zebra/.cache/lightwalletd" }}
+{{- $lwdSize := $job.lightwalletdSize | default "" }}
+{{- $lwdStorageClass := $job.lightwalletdStorageClass | default $storageClass }}
+{{- if and $lwdSnapshot (contains "/" $lwdSnapshot) }}
+{{- fail "stateJob.lightwalletdSnapshot must name a VolumeSnapshot in the release namespace; import cross-namespace snapshots first" }}
+{{- end }}
+{{- if and $lwdSnapshot (not $lwdSize) }}
+{{- fail "stateJob.lightwalletdSize is required when stateJob.lightwalletdSnapshot is set" }}
+{{- end }}
 {{- range ($job.env | default list) }}
 {{- if eq .name "ZEBRA_STATE__CACHE_DIR" }}
 {{- fail "stateJob.env must not set ZEBRA_STATE__CACHE_DIR; set stateJob.mountPath instead" }}
+{{- end }}
+{{- if and $lwdSnapshot (eq .name "LWD_CACHE_DIR") }}
+{{- fail "stateJob.env must not set LWD_CACHE_DIR; set stateJob.lightwalletdMountPath instead" }}
 {{- end }}
 {{- end }}
 {{- $pullSecrets := dict "Values" (dict "global" (dict "imagePullSecrets" (concat (.Values.global.imagePullSecrets | default list) ($job.imagePullSecrets | default list))) "imageCredentials" .Values.imageCredentials) }}
@@ -30,6 +43,24 @@ spec:
     apiGroup: snapshot.storage.k8s.io
     kind: VolumeSnapshot
     name: {{ $snapshot | quote }}
+{{- if $lwdSnapshot }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-lwd
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ $lwdStorageClass | quote }}
+  resources:
+    requests:
+      storage: {{ $lwdSize | quote }}
+  dataSource:
+    apiGroup: snapshot.storage.k8s.io
+    kind: VolumeSnapshot
+    name: {{ $lwdSnapshot | quote }}
+{{- end }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -68,6 +99,10 @@ spec:
           env:
             - name: ZEBRA_STATE__CACHE_DIR
               value: {{ $mountPath | quote }}
+            {{- if $lwdSnapshot }}
+            - name: LWD_CACHE_DIR
+              value: {{ $lwdMountPath | quote }}
+            {{- end }}
             {{- with $job.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -85,8 +120,17 @@ spec:
           volumeMounts:
             - name: state
               mountPath: {{ $mountPath | quote }}
+            {{- if $lwdSnapshot }}
+            - name: lightwalletd-state
+              mountPath: {{ $lwdMountPath | quote }}
+            {{- end }}
       volumes:
         - name: state
           persistentVolumeClaim:
             claimName: {{ $name | quote }}
+        {{- if $lwdSnapshot }}
+        - name: lightwalletd-state
+          persistentVolumeClaim:
+            claimName: {{ printf "%s-lwd" $name | quote }}
+        {{- end }}
 {{- end }}
