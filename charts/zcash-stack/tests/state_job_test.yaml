@@ -154,12 +154,12 @@ tests:
         lightwalletdMountPath: /var/cache/lightwalletd
         image: ghcr.io/zcashfoundation/zebra-tests@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
         env:
+          - name: CACHE_GID
+            value: "2001"
           - name: UID
             value: "2001"
           - name: GID
-            value: "2001"
-          - name: UNRELATED_VAR
-            value: ignored
+            value: "$(CACHE_GID)"
     asserts:
       - hasDocuments:
           count: 3
@@ -205,10 +205,12 @@ tests:
         equal:
           path: spec.template.spec.initContainers[0].env
           value:
+            - name: CACHE_GID
+              value: "2001"
             - name: UID
               value: "2001"
             - name: GID
-              value: "2001"
+              value: "$(CACHE_GID)"
       - documentIndex: 2
         equal:
           path: spec.template.spec.volumes[1].persistentVolumeClaim.claimName
