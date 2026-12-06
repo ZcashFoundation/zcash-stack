@@ -90,6 +90,12 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- if $lwdSnapshot }}
+      {{- $uidGidEnv := list }}
+      {{- range ($job.env | default list) }}
+      {{- if or (eq .name "UID") (eq .name "GID") }}
+      {{- $uidGidEnv = append $uidGidEnv . }}
+      {{- end }}
+      {{- end }}
       initContainers:
         # lightwalletd runs as uid 2002 in the chart while Zebra's entrypoint only chowns Zebra's dir.
         - name: lightwalletd-cache-permissions
@@ -101,6 +107,10 @@ spec:
             - _
           args:
             - {{ $lwdMountPath | quote }}
+          {{- with $uidGidEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           resources:
             requests:
               cpu: 100m
