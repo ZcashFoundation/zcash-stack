@@ -217,3 +217,17 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: stateJob.env must not set LWD_CACHE_DIR; set stateJob.lightwalletdMountPath instead
+
+  - it: requires stateJob.lightwalletdSize when stateJob.lightwalletdSnapshot is set
+    template: state-job.yaml
+    set:
+      stateJob:
+        enabled: true
+        snapshot: zebra-tip
+        size: 10Gi
+        storageClass: standard-rwo
+        lightwalletdSnapshot: lwd-tip
+        image: ghcr.io/zcashfoundation/zebra:latest
+    asserts:
+      - failedTemplate:
+          errorMessage: stateJob.lightwalletdSize is required when stateJob.lightwalletdSnapshot is set
