@@ -89,6 +89,36 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+      {{- if $lwdSnapshot }}
+      initContainers:
+        # lightwalletd runs as uid 2002 in the chart while Zebra's entrypoint only chowns Zebra's dir.
+        - name: lightwalletd-cache-permissions
+          image: {{ $image | quote }}
+          command:
+            - sh
+            - -ec
+            - 'chown -R "${UID:-10001}:${GID:-10001}" "$1"'
+            - _
+          args:
+            - {{ $lwdMountPath | quote }}
+          {{- with $job.env }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - NET_RAW
+          volumeMounts:
+            - name: lightwalletd-state
+              mountPath: {{ $lwdMountPath | quote }}
+      {{- end }}
       containers:
         - name: state
           image: {{ $image | quote }}
