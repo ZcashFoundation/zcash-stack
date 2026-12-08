@@ -102,15 +102,20 @@ tests:
         resumable: true
         sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     asserts:
-      - matchRegex:
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: SNAPSHOT_SHA256
+            value: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      - notMatchRegex:
           path: spec.template.spec.initContainers[0].args[0]
-          pattern: 'SHA256="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"'
+          pattern: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
       - matchRegex:
           path: spec.template.spec.initContainers[0].args[0]
           pattern: 'aria2c -c'
       - matchRegex:
           path: spec.template.spec.initContainers[0].args[0]
-          pattern: '--checksum=sha-256="\$SHA256"'
+          pattern: '--checksum=sha-256="\$SNAPSHOT_SHA256"'
   - it: keeps an empty API group for a volume cloned from another claim
     template: zebra-statefulset.yaml
     values:

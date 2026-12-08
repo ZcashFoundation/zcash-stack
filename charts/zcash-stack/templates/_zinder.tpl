@@ -23,7 +23,9 @@ true
 {{- end -}}
 
 {{- define "zcash-stack.zinderContainer" -}}
+{{- include "zcash-stack.validateZebraRpcAuth" .ctx -}}
 {{- $zinder := .ctx.Values.zinder -}}
+{{- $staticAuth := eq (include "zcash-stack.zebraStaticAuthEnabled" .ctx) "true" -}}
 {{- $readers := eq $zinder.mode "readersDeployment" -}}
 {{- $testnet := eq (include "zcash-stack.testnet" .ctx) "true" -}}
 {{- $port := ternary 18232 8232 $testnet -}}
@@ -68,7 +70,20 @@ true
     - name: ZINDER_NODE__JSON_RPC_ADDR
       value: {{ . | quote }}
     {{- end }}
-    {{- if or .paired $zinder.node.cookieSecret.name }}
+    {{- if and $staticAuth $nodeUrl (not .paired) (not $zinder.node.cookieSecret.name) }}
+    - name: ZINDER_NODE__AUTH__METHOD
+      value: basic
+    - name: ZINDER_NODE__AUTH__USERNAME
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "zcash-stack.rpcSecretName" .ctx | trim | quote }}
+          key: {{ .ctx.Values.rpc.credentials.usernameKey | quote }}
+    - name: ZINDER_NODE__AUTH__PASSWORD
+      valueFrom:
+        secretKeyRef:
+          name: {{ include "zcash-stack.rpcSecretName" .ctx | trim | quote }}
+          key: {{ .ctx.Values.rpc.credentials.passwordKey | quote }}
+    {{- else if or .paired $zinder.node.cookieSecret.name }}
     - name: ZINDER_NODE__AUTH__METHOD
       value: cookie
     - name: ZINDER_NODE__AUTH__PATH
