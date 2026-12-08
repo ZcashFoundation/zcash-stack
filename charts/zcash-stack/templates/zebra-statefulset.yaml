@@ -22,6 +22,9 @@
 {{- $retention = $retention | default $zinder.persistentVolumeClaimRetentionPolicy }}
 {{- end }}
 {{- $public := .Values.zebra.p2pPublic }}
+{{- if and $restricted $public.enabled (ne $public.externalAddrFrom "loadBalancer") }}
+{{- fail "global.podSecurity.restricted forbids hostPort; disable zebra.p2pPublic or set zebra.p2pPublic.externalAddrFrom to loadBalancer" }}
+{{- end }}
 {{- $loadBalancer := and $public.enabled (eq $public.externalAddrFrom "loadBalancer") }}
 {{- $multiLB := and $loadBalancer (gt (int .Values.zebra.replicas) 1) }}
 {{- $hostIP := and $public.enabled (eq $public.externalAddrFrom "hostIP") }}

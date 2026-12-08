@@ -144,25 +144,37 @@ grpc() (
 rpc() {
   local method=$1 params=${2:-'[]'} pod=${3:-zebra-0} port=18232
   [[ "$E2E_NETWORK" != mainnet ]] || port=8232
-  # Cookie auth: curl reads the cookie as config on stdin, so it never reaches an argument list.
-  # Static auth: when the runner has RPCUSER and RPCPASSWORD, forward them for this exec only.
-  local -a cmd=(kubectl -n "$NAMESPACE" --request-timeout=25s exec "$pod" -c zebra --)
+  # Auth credentials always go to curl via `-K -` on stdin so they never appear in argv or exec audit logs.
+  local -a curl_args=(
+    -fsS -m 20
+    -H 'content-type: application/json'
+    --data-binary "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+    "http://127.0.0.1:$port"
+  )
   if [[ -n "${RPCUSER:-}" && -n "${RPCPASSWORD:-}" ]]; then
-    cmd+=(env "RPCUSER=${RPCUSER}" "RPCPASSWORD=${RPCPASSWORD}")
+    local esc_user esc_pass
+    esc_user=${RPCUSER//\\/\\\\}
+    esc_user=${esc_user//\"/\\\"}
+    esc_pass=${RPCPASSWORD//\\/\\\\}
+    esc_pass=${esc_pass//\"/\\\"}
+    printf 'user = "%s:%s"\n' "$esc_user" "$esc_pass" | \
+      kubectl -n "$NAMESPACE" --request-timeout=25s exec -i "$pod" -c zebra -- \
+      curl -K - "${curl_args[@]}"
+    return
   fi
-  # shellcheck disable=SC2016 # The pod's shell expands the cookie path and arguments.
-  "${cmd[@]}" sh -c '
+  # shellcheck disable=SC2016 # The pod's shell expands the static/cookie paths and arguments.
+  kubectl -n "$NAMESPACE" --request-timeout=25s exec "$pod" -c zebra -- sh -c '
     cookie=/var/run/auth/.cookie
-    if [ -n "${RPCUSER:-}" ] && [ -n "${RPCPASSWORD:-}" ]; then
-      curl --user "$RPCUSER:$RPCPASSWORD" "$@"
+    if [ -n "${ZEBRA_RPC__RPC_USER:-}" ] && [ -n "${ZEBRA_RPC__RPC_PASSWORD_FILE:-}" ] && [ -r "$ZEBRA_RPC__RPC_PASSWORD_FILE" ]; then
+      pw="$(tr -d "\r\n" < "$ZEBRA_RPC__RPC_PASSWORD_FILE")"
+      printf "user = \"%s:%s\"\n" \
+        "$(printf "%s" "$ZEBRA_RPC__RPC_USER" | sed "s/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g")" \
+        "$(printf "%s" "$pw" | sed "s/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g")" | curl -K - "$@"
     elif [ -e "$cookie" ]; then
       printf "user = \"%s\"\n" "$(cat "$cookie")" | curl -K - "$@"
     else
       curl "$@"
-    fi' rpc -fsS -m 20 \
-    -H 'content-type: application/json' \
-    --data-binary "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}" \
-    "http://127.0.0.1:$port"
+    fi' rpc "${curl_args[@]}"
 }
 
 retry() {
