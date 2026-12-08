@@ -264,7 +264,9 @@ so it needs no basic-auth credential.
 
 Zebra 7.3.0 can instead use fixed HTTP Basic credentials. Set `zebra.rpc.staticAuth.enabled: true`
 and point `rpc.credentials` at an existing Secret, or set `rpcUser` and `rpcPassword` so the
-chart creates one. The chart mounts the password file read-only and sets `ZEBRA_RPC__RPC_PASSWORD_FILE`.
+chart creates one. Store Secret values without trailing newlines (`printf '%s'`): Zebra trims
+trailing CR/LF from `rpc_password_file`, while env-based clients such as Zinder and lightwalletd
+send the exact Secret bytes. The chart mounts the password file read-only and sets `ZEBRA_RPC__RPC_PASSWORD_FILE`.
 Do not set `ZEBRA_RPC__RPC_PASSWORD`; Zebra rejects that variable. Static auth and
 `zebra.rpc.enableCookieAuth` cannot both be true. A paired Zinder only shares the cookie file,
 so with static auth set `zinder.node.rpcUrl` and the chart gives that Zinder basic auth from

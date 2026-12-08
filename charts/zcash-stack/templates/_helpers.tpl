@@ -90,6 +90,14 @@ paired Zinder (that mode only exists to share the cookie file).
 {{- if not (or $credentials.existingSecret (and $credentials.rpcUser $credentials.rpcPassword)) -}}
 {{- fail "zebra.rpc.staticAuth.enabled requires rpc.credentials.existingSecret or both rpc.credentials.rpcUser and rpc.credentials.rpcPassword" -}}
 {{- end -}}
+{{- if not $credentials.existingSecret -}}
+{{- if regexMatch "[:\\r\\n]" (toString $credentials.rpcUser) -}}
+{{- fail "rpc.credentials.rpcUser must not contain colons or line endings" -}}
+{{- end -}}
+{{- if regexMatch "[\\r\\n]" (toString $credentials.rpcPassword) -}}
+{{- fail "rpc.credentials.rpcPassword must not contain line endings (Zebra trims CR/LF from rpc_password_file while env-based clients such as Zinder send raw bytes)" -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.zinder.enabled (eq .Values.zinder.mode "singlePodStatefulSet") (not .Values.zinder.node.rpcUrl) -}}
 {{- fail "paired Zinder only shares Zebra's cookie; set zinder.node.rpcUrl or disable zebra.rpc.staticAuth.enabled" -}}
 {{- end -}}

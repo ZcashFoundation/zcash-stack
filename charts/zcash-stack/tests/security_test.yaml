@@ -267,6 +267,26 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: "global.podSecurity.restricted forbids hostPort; disable zebra.p2pPublic or set zebra.p2pPublic.externalAddrFrom to loadBalancer"
+  - it: rejects trailing newline in chart-managed static RPC password
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.staticAuth.enabled: true
+      rpc.credentials.rpcUser: zebra
+      rpc.credentials.rpcPassword: "secret\n"
+    asserts:
+      - failedTemplate:
+          errorMessage: "rpc.credentials.rpcPassword must not contain line endings (Zebra trims CR/LF from rpc_password_file while env-based clients such as Zinder send raw bytes)"
+  - it: rejects colon in chart-managed static RPC username
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.staticAuth.enabled: true
+      rpc.credentials.rpcUser: "bad:user"
+      rpc.credentials.rpcPassword: "secret"
+    asserts:
+      - failedTemplate:
+          errorMessage: "rpc.credentials.rpcUser must not contain colons or line endings"
   - it: applies restricted security to lightwalletd and init-rpc
     template: lightwalletd-statefulset.yaml
     set:
