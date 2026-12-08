@@ -262,6 +262,16 @@ username and password keys in the same Secret. Restart consumers after a credent
 rotation so they pick up new values. Zebra's chart default has cookie auth disabled,
 so it needs no basic-auth credential.
 
+Zebra 7.3.0 can instead use fixed HTTP Basic credentials. Set `zebra.rpc.staticAuth.enabled: true`
+and point `rpc.credentials` at an existing Secret, or set `rpcUser` and `rpcPassword` so the
+chart creates one. Store Secret values without trailing newlines (`printf '%s'`): Zebra trims
+trailing CR/LF from `rpc_password_file`, while env-based clients such as Zinder and lightwalletd
+send the exact Secret bytes. The chart mounts the password file read-only and sets `ZEBRA_RPC__RPC_PASSWORD_FILE`.
+Do not set `ZEBRA_RPC__RPC_PASSWORD`; Zebra rejects that variable. Static auth and
+`zebra.rpc.enableCookieAuth` cannot both be true. A paired Zinder only shares the cookie file,
+so with static auth set `zinder.node.rpcUrl` and the chart gives that Zinder basic auth from
+the same Secret.
+
 ### Zinder
 
 Set `zinder.enabled: true` to use the released unified image. The default
@@ -395,7 +405,10 @@ on GKE where nodes may scale up/down before a sync gets going:
 - Existing unmarked data is adopted by default. Set `adoptExisting: false` only to replace it.
 
 Use the SHA-256 published with the archive so the init container verifies it before
-extraction. Leave enough capacity for both the archive and the extracted files.
+extraction. Leave enough capacity for both the archive and the extracted files. The
+chart passes the URL, checksum, and strip count into the init container as environment
+variables. A non-empty checksum must be 64 hexadecimal characters, and a non-empty URL
+must start with `https://`, `http://`, or `gs://`.
 
 ```yaml
 zebra:
@@ -409,6 +422,19 @@ zebra:
 Replace the example URL and checksum before applying. With resume disabled, HTTPS
 downloads stream directly into the extractor. `gs://` downloads use gsutil streaming
 and do not support resume. To start fresh, provision a new empty claim.
+
+## Restricted Pod Security
+
+Set `global.podSecurity.restricted: true` to render Restricted Pod Security Standard
+fields on Zebra and lightwalletd, including their `detect-public-ip`, `init-rpc`, and
+`restore-snapshot` containers. Zebra then runs as UID/GID 10001 even when cookie auth
+is off. The pod sets `runAsNonRoot` and the runtime-default seccomp profile, and each
+container drops all capabilities.
+
+This mode cannot chown a volume as root. Leave `global.fsGroup.enabled` on, and do not
+combine it with a snapshot restore that wipes an existing volume (`adoptExisting: false`),
+uses `compression: zstd`, or sets `resumable: true`. Those options need a root init
+container, and the chart fails the render instead of emitting `runAsUser: 0`.
 
 ## Private Zebra test network
 

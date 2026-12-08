@@ -9,6 +9,11 @@ global:
   # tor is excluded (its hidden-service dir must be mode 0700, which fsGroup can't set).
   fsGroup:
     enabled: true
+  # Opt-in Restricted Pod Security Standard fields for Zebra and lightwalletd.
+  # A restore that chowns, wipes, uses zstd, or resumes, and a root set-permissions
+  # init container, both fail at render: those paths need root.
+  podSecurity:
+    restricted: false
   images:
     busybox:
       tag: latest
@@ -82,8 +87,8 @@ zebra:
   testnet: false
   image:
     repository: zfnd/zebra
-    tag: 7.1.0
-    hash: 4f9536c8061e407f9f2ec81b7e0dd2f1762f81deec316abb1530dca8796a33ba
+    tag: 7.3.0
+    hash: c1c46dc115a080ac9c760da3d279038e5f108b58929c5c97c70c4a3a3ffc4d9e
     pullPolicy: IfNotPresent
 
   # Each replica is a full node with its own PVC. Scale for redundancy, not load.
@@ -119,6 +124,11 @@ zebra:
 
   rpc:
     enableCookieAuth: false
+    # Fixed HTTP Basic credentials from rpc.credentials (Zebra 7.2.0+). The password
+    # is mounted as a file; Zebra rejects ZEBRA_RPC__RPC_PASSWORD. Mutually exclusive
+    # with enableCookieAuth. Paired Zinder only shares a cookie, so set zinder.node.rpcUrl.
+    staticAuth:
+      enabled: false
 
   # Accept inbound P2P via hostPort (one replica per node; not on GKE Autopilot).
   p2pPublic:
