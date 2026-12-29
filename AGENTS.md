@@ -36,7 +36,7 @@ Standing rules for coding agents in this repository. Keep PRs focused, small, an
   - Zebra RPC has no built-in authentication by default; keep it on `ClusterIP`.
 - **Zeeder:** `dnsSeeder.config` passes `--config`; Zeeder resolves `initialPeers` once at startup (install `replicas: 0` and scale up after Zebra listens in E2E) and rejects conflicting `dnsSeeder.zones` entries when a config file defines the zone.
 - **lightwalletd:** RPCs pass through to Zebra while lightwalletd's own block cache (`db/<chain>`) fills serially; verify indexing via cache entries, not RPCs alone. Keep `OPTIONS /` (415) and `/healthz` working.
-- **Zinder:** Only `singlePodStatefulSet` is supported by default released images; `readersDeployment` requires a PostgreSQL-capable image.
+- **Zinder:** Default `v1.0.0-beta.3` requires a fresh store when upgrading from `0.x` and defaults to the `wallet` preset. Prefer HTTP Basic auth (`zebra.rpc.staticAuth.enabled: true` and `rpc.credentials`) with separate Zebra and Zinder StatefulSets (cookie-paired mode is an optional alternative). Supports both `singlePodStatefulSet` and PostgreSQL `readersDeployment` (with `zinder.segmentStore.backend` set to `s3` or `http`, and `zinder.node.rpcUrl` for `light-wallet` and `wallet` readers); `v0.28.0` is rejected in `readersDeployment`.
 - **VolumeSnapshots & `stateJob`:** VolumeSnapshots are namespaced; cross-namespace clones must be imported via a `VolumeSnapshotContent` with `deletionPolicy: Retain` (never `Delete`, or teardown removes the source snapshot). `stateJob` renders a cloned PVC + `batch/v1` Job without Chainsaw (`ZEBRA_STATE__CACHE_DIR` is pinned to `stateJob.mountPath` and rejected in `stateJob.env`).
 
 ## Testing and verification

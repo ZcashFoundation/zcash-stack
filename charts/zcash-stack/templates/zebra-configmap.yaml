@@ -32,6 +32,10 @@ data:
     cookie_dir = "/var/run/auth"
     {{- end }}
     {{- end }}
+    {{- with .Values.zebra.rpc.indexerListenAddr }}
+    {{- $_ := include "zcash-stack.zebraIndexerGrpcPort" $ }}
+    indexer_listen_addr = {{ . | quote }}
+    {{- end }}
     parallel_cpu_threads = 0
     [metrics]
     endpoint_addr = "0.0.0.0:8080"

@@ -1,0 +1,92 @@
+# Turnkey Docker Compose running Zebra 8.0.1 and Zinder v1.0.0-beta.3 with
+# HTTP Basic authentication and Zebra indexer gRPC streaming.
+# Set ZINDER_NODE__AUTH__PASSWORD without trailing newlines (and optionally
+# ZEBRA_RPC__RPC_USER, defaulting to zinder, without colons or line endings).
+---
+services:
+  zebra:
+    image: docker.io/zfnd/zebra:8.0.1@sha256:1b8419d93d1457eb21696d58d615ac1113ecab26c10208ce1768530408b609ad
+    restart: unless-stopped
+    mem_limit: ${ZEBRA_MEMORY_LIMIT:-8g}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      ZEBRA_NETWORK__NETWORK: ${ZEBRA_NETWORK__NETWORK:-Mainnet}
+      ZEBRA_STATE__CACHE_DIR: /var/lib/zebra
+      ZEBRA_RPC__LISTEN_ADDR: "0.0.0.0:8232"
+      ZEBRA_RPC__INDEXER_LISTEN_ADDR: "0.0.0.0:8155"
+      ZEBRA_RPC__ENABLE_COOKIE_AUTH: "false"
+      ZEBRA_RPC__RPC_USER: ${ZEBRA_RPC__RPC_USER:-zinder}
+      ZEBRA_RPC__RPC_PASSWORD_FILE: /run/secrets/zebra-rpc-password
+      ZEBRA_HEALTH__LISTEN_ADDR: "0.0.0.0:8081"
+    secrets:
+      - zebra-rpc-password
+    volumes:
+      - zebra-data:/var/lib/zebra
+    ports:
+      - "8233:8233"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "curl -fsS http://127.0.0.1:8081/healthy >/dev/null"
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 6
+    networks:
+      - zcash-network
+
+  zinder:
+    image: ghcr.io/zcashfoundation/zinder:v1.0.0-beta.3@sha256:6d9134b0cdb79b30cdb93710377a981c6cbb4a1b05613b8f5f1493d43f1735e2
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: ${ZINDER_MEMORY_LIMIT:-16g}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    depends_on:
+      zebra:
+        condition: service_healthy
+    command: ["serve"]
+    environment:
+      ZINDER_DEPLOYMENT__PRESET: ${ZINDER_DEPLOYMENT__PRESET:-wallet}
+      ZINDER_NETWORK__NAME: ${ZINDER_NETWORK__NAME:-zcash-mainnet}
+      ZINDER_NODE__JSON_RPC_ADDR: http://zebra:8232
+      ZINDER_NODE__INDEXER_GRPC_ADDR: http://zebra:8155
+      ZINDER_NODE__AUTH__METHOD: basic
+      ZINDER_NODE__AUTH__USERNAME: ${ZEBRA_RPC__RPC_USER:-zinder}
+      ZINDER_NODE__AUTH__PASSWORD: ${ZINDER_NODE__AUTH__PASSWORD:?set ZINDER_NODE__AUTH__PASSWORD}
+      ZINDER_STORAGE__DATA_DIR: /var/lib/zinder
+      ZINDER_SECURITY__ALLOW_PUBLIC_BIND: "true"
+      ZINDER_LIGHTWALLETD__LISTEN_ADDR: "[::]:9067"
+      ZINDER_QUERY__LISTEN_ADDR: "[::]:9102"
+      ZINDER_OPS__LISTEN_ADDR: "[::]:9108"
+    volumes:
+      - zinder-data:/var/lib/zinder
+    ports:
+      - "127.0.0.1:9067:9067"
+      - "127.0.0.1:9102:9102"
+      - "127.0.0.1:9108:9108"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/zinder", "healthcheck", "--addr", "127.0.0.1:9108"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    networks:
+      - zcash-network
+
+secrets:
+  zebra-rpc-password:
+    environment: ZINDER_NODE__AUTH__PASSWORD
+
+volumes:
+  zebra-data:
+  zinder-data:
+
+networks:
+  zcash-network:
+    name: zcash-network

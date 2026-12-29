@@ -65,13 +65,14 @@ gatewayApi:
     zinder:
       enabled: false
 
-# Credentials for lightwalletd and the explorer to reach a node's JSON-RPC endpoint.
+# Node JSON-RPC credentials for lightwalletd, the explorer, Zinder (HTTP Basic
+# auth, recommended), and Zebra staticAuth.
 rpc:
   credentials:
     existingSecret: ""
     # Optional key holding a complete zcash.conf for lightwalletd to mount.
     existingSecretKey: ""
-    # Used when reading individual keys, including for the explorer.
+    # Used when reading individual keys, including for the explorer and Zinder.
     usernameKey: rpc-user
     passwordKey: rpc-password
     # Legacy values create a Secret when existingSecret is empty.
@@ -124,9 +125,15 @@ zebra:
 
   rpc:
     enableCookieAuth: false
-    # Fixed HTTP Basic credentials from rpc.credentials (Zebra 7.2.0+). The password
-    # is mounted as a file; Zebra rejects ZEBRA_RPC__RPC_PASSWORD. Mutually exclusive
-    # with enableCookieAuth. Paired Zinder only shares a cookie, so set zinder.node.rpcUrl.
+    # Optional Zebra indexer gRPC listen address (for example "0.0.0.0:8155" for
+    # separate Zebra + Zinder StatefulSets, or "127.0.0.1:8155" when paired).
+    # Non-loopback addresses are also exposed as the indexer-grpc Service port.
+    # Empty leaves the indexer gRPC listener disabled.
+    indexerListenAddr: ""
+    # Fixed HTTP Basic credentials from rpc.credentials (Zebra 7.2.0+), recommended
+    # for separate Zebra + Zinder StatefulSets. The password is mounted as a file;
+    # Zebra rejects ZEBRA_RPC__RPC_PASSWORD. Mutually exclusive with enableCookieAuth.
+    # Cookie-paired Zinder only shares a cookie, so set zinder.node.rpcUrl with staticAuth.
     staticAuth:
       enabled: false
 
@@ -646,28 +653,66 @@ zinder:
   enabled: false
   name: zinder
   mode: singlePodStatefulSet
+  # Deployment preset: light-wallet, wallet, or explorer.
+  preset: wallet
   # Defaults to 1 when standalone. When paired, follows Zebra.
   replicas: null
   image:
     repository: ghcr.io/zcashfoundation/zinder
-    tag: v0.28.0
-    hash: ""
+    tag: v1.0.0-beta.3
+    hash: 6d9134b0cdb79b30cdb93710377a981c6cbb4a1b05613b8f5f1493d43f1735e2
     pullPolicy: IfNotPresent
 
   # Empty uses the chart's Mainnet/Testnet selection.
   network: ""
   node:
-    # Empty uses the chart's Zebra in singlePodStatefulSet mode.
-    # Set a URL to use a separate validator. Readers can omit this dependency.
+    # Set a URL (for example http://zebra:8232) for separate Zebra + Zinder
+    # StatefulSets with HTTP Basic auth (recommended) or an external validator.
+    # Leaving rpcUrl empty selects chart Zebra (or cookie-paired mode when
+    # zebra.rpc.enableCookieAuth is true). Only explorer readers can omit it.
     rpcUrl: ""
+    # Optional Zebra indexer gRPC URL (for example http://zebra:8155 or
+    # http://127.0.0.1:8155 when paired) enabling streaming mempool updates and
+    # tip wakeups on singlePodStatefulSet writers.
+    indexerGrpcUrl: ""
+    # Optional cookie Secret for external validators using cookie auth instead
+    # of HTTP Basic auth (rpc.credentials).
     cookieSecret:
       name: ""
       key: .cookie
 
-  # readersDeployment requires a PostgreSQL-capable image and an external writer.
+  # readersDeployment runs stateless PostgreSQL readers and requires an external writer.
   postgres:
     existingSecret: ""
     existingSecretKey: url
+
+  # Settled-segment store required by readersDeployment (backend: s3 or http).
+  segmentStore:
+    backend: ""
+    publicBaseUrl: ""
+    endpoint: ""
+    bucket: ""
+    region: ""
+    prefix: ""
+    addressingStyle: ""
+    existingSecret: ""
+    accessKeyIdKey: access-key-id
+    secretAccessKeyKey: secret-access-key
+
+  # Opt-in verified canonical snapshot bootstrap initContainer for standalone
+  # singlePodStatefulSet deployments with an empty data volume. Disable after
+  # bootstrap completes: v1.0.0-beta.3 is distroless (no shell) and
+  # bootstrap-from-snapshot refuses non-empty canonical stores.
+  initSnapshot:
+    enabled: false
+    # Set either availabilityUrl (ending in /v1/tracks/<track_id>/availability.v1.json)
+    # or source (legacy zinder-edge-snapshot.v1 bundle directory or HTTP(S) URL).
+    availabilityUrl: ""
+    source: ""
+    # One or more 64-character hex Ed25519 publisher public keys.
+    publicKeys: []
+    # Optional minimum availability revision when using availabilityUrl.
+    minRevision: null
 
   nodeSelector: {}
   tolerations: []

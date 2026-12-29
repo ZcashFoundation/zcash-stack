@@ -50,6 +50,17 @@ If you choose to use a Docker Compose configuration different than the default (
 docker compose -f compose.arm.yaml up --detach`
 ```
 
+For a turnkey Zebra 8.0.1 and Zinder v1.0.0-beta.3 stack using HTTP Basic
+authentication and Zebra indexer gRPC streaming, set
+`ZINDER_NODE__AUTH__PASSWORD` (without trailing newlines; optionally override
+`ZEBRA_RPC__RPC_USER`, which defaults to `zinder`) and use
+[`compose.zinder.yaml`](./compose.zinder.yaml):
+
+```sh
+ZINDER_NODE__AUTH__PASSWORD="$(openssl rand -hex 32)" \
+  docker compose -f compose.zinder.yaml up --detach
+```
+
 ## Troubleshooting and more
 
 To keep the containers running in the background even if your SSH connection drops, `--detach` them when you bring them `up`:

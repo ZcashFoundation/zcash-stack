@@ -16,6 +16,9 @@
 {{- if $zinder.node.cookieSecret.name }}
 {{- fail "a paired Zinder shares Zebra's cookie; use zinder.node.rpcUrl to select a separate validator" }}
 {{- end }}
+{{- if ($zinder.initSnapshot | default dict).enabled }}
+{{- fail "zinder.initSnapshot requires a running validator node; set zinder.node.rpcUrl in singlePodStatefulSet mode" }}
+{{- end }}
 {{- if and $retention $zinder.persistentVolumeClaimRetentionPolicy (ne (include "zcash-stack.pvcRetention" $retention) (include "zcash-stack.pvcRetention" $zinder.persistentVolumeClaimRetentionPolicy)) }}
 {{- fail "paired Zebra and Zinder PVCs share one retention policy; set matching values" }}
 {{- end }}

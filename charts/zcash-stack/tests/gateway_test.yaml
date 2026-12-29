@@ -60,10 +60,16 @@ tests:
       - equal:
           path: spec.rules[0].backendRefs[0]
           value: {name: zinder, port: 9102}
-  - it: sends Cipherscan HTTP to the Zinder HTTP port
+  - it: sends Cipherscan HTTP to the Zinder HTTP port in explorer preset
     template: gateway-routes.yaml
     values:
       - values/gateway-readers.yaml
+    set:
+      zinder.mode: singlePodStatefulSet
+      zinder.preset: explorer
+      gatewayApi.http.zinder:
+        enabled: true
+        hostnames: [cipherscan.example.com]
     documentSelector:
       path: metadata.name
       value: test-zinder-cipherscan-http
@@ -73,6 +79,28 @@ tests:
       - equal:
           path: spec.rules[0].backendRefs[0]
           value: {name: zinder, port: 9070}
+  - it: rejects a Zinder gateway route not exposed by the active preset
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    set:
+      gatewayApi.http.zinder:
+        enabled: true
+        hostnames: [cipherscan.example.com]
+    asserts:
+      - failedTemplate:
+          errorMessage: gatewayApi.http.zinder requires port 9070, which is not exposed by zinder.mode=readersDeployment and zinder.preset=wallet
+  - it: rejects a Zinder gRPC gateway route not exposed by the active preset
+    template: gateway-routes.yaml
+    values:
+      - values/gateway-readers.yaml
+    set:
+      gatewayApi.grpc.zinderExplorer:
+        enabled: true
+        hostnames: [explorer-grpc.example.com]
+    asserts:
+      - failedTemplate:
+          errorMessage: gatewayApi.grpc.zinderExplorer requires port 9068, which is not exposed by zinder.mode=readersDeployment and zinder.preset=wallet
   - it: sends the WebZjs proxy prefix and frontend to their respective Services
     template: gateway-routes.yaml
     values:

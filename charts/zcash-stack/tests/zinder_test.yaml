@@ -4,8 +4,20 @@ templates:
   - zinder-service.yaml
   - zebra-statefulset.yaml
   - zebra-configmap.yaml
+  - zebra-service.yaml
+  - rpc-credentials-secret.yaml
 tests:
-  - it: runs a standalone released StatefulSet under UID 10001
+  - it: renders zero Zinder documents under default values
+    template: zinder-workload.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: renders zero Zinder Service documents under default values
+    template: zinder-service.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: runs a standalone released StatefulSet under UID 10001 with wallet preset defaults
     template: zinder-workload.yaml
     set:
       zinder.enabled: true
@@ -22,13 +34,33 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].securityContext.runAsUser
           value: 10001
+      - notExists:
+          path: spec.template.spec.initContainers
       - equal:
           path: spec.volumeClaimTemplates[0].metadata.name
           value: data
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/zcashfoundation/zinder:v1.0.0-beta.3@sha256:6d9134b0cdb79b30cdb93710377a981c6cbb4a1b05613b8f5f1493d43f1735e2
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_DEPLOYMENT__PRESET, value: wallet}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_LIGHTWALLETD__LISTEN_ADDR, value: "[::]:9067"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_QUERY__LISTEN_ADDR, value: "[::]:9102"}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_EXPLORER_QUERY__LISTEN_ADDR, value: "[::]:9068"}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_CIPHERSCAN__LISTEN_ADDR, value: "[::]:9070"}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: ZINDER_NODE__JSON_RPC_ADDR, value: "http://validator:8232"}
-  - it: exposes the upstream ports and identifies the gRPC protocols
+  - it: exposes wallet preset ports by default and identifies the gRPC protocols
     template: zinder-service.yaml
     set:
       zinder.enabled: true
@@ -41,9 +73,51 @@ tests:
           value:
             - {name: compat-grpc, port: 9067, targetPort: compat-grpc, appProtocol: kubernetes.io/h2c}
             - {name: query-grpc, port: 9102, targetPort: query-grpc, appProtocol: kubernetes.io/h2c}
-            - {name: explorer-grpc, port: 9068, targetPort: explorer-grpc, appProtocol: kubernetes.io/h2c}
-            - {name: cipherscan-http, port: 9070, targetPort: cipherscan-http}
             - {name: ops, port: 9108, targetPort: ops}
+  - it: exposes only lightwalletd and ops ports for the light-wallet preset
+    template: zinder-service.yaml
+    set:
+      zinder.enabled: true
+      zinder.preset: light-wallet
+    documentSelector:
+      path: metadata.name
+      value: zinder
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - {name: compat-grpc, port: 9067, targetPort: compat-grpc, appProtocol: kubernetes.io/h2c}
+            - {name: ops, port: 9108, targetPort: ops}
+  - it: exposes all five ports and listener env vars for the explorer preset
+    template: zinder-workload.yaml
+    set:
+      zinder.enabled: true
+      zinder.preset: explorer
+      zinder.node.rpcUrl: http://validator:8232
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_DEPLOYMENT__PRESET, value: explorer}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_LIGHTWALLETD__LISTEN_ADDR, value: "[::]:9067"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_QUERY__LISTEN_ADDR, value: "[::]:9102"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_EXPLORER_QUERY__LISTEN_ADDR, value: "[::]:9068"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_CIPHERSCAN__LISTEN_ADDR, value: "[::]:9070"}
+  - it: rejects an invalid Zinder preset
+    template: zinder-workload.yaml
+    set:
+      zinder.enabled: true
+      zinder.preset: archive
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.preset must be light-wallet, wallet, or explorer, got "archive"
   - it: runs PostgreSQL readers without claims or a local writer
     template: zinder-workload.yaml
     values:
@@ -56,23 +130,154 @@ tests:
           value: 2
       - equal:
           path: spec.template.spec.containers[0].args
-          value: [serve, --readers-only, --topology, postgres]
+          value: [serve, --readers-only, --preset, wallet]
       - notExists:
           path: spec.volumeClaimTemplates
       - contains:
           path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_STORAGE__ENGINE, value: postgres}
+      - contains:
+          path: spec.template.spec.containers[0].env
           content:
-            name: ZINDER_POSTGRES__URL
+            name: ZINDER_STORAGE__POSTGRES__READ_URL
             valueFrom:
               secretKeyRef: {name: zinder-postgres, key: reader-dsn}
-  - it: requires an image that supports PostgreSQL reader mode
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_STORAGE__SEGMENT_STORE__BACKEND, value: http}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_STORAGE__SEGMENT_STORE__PUBLIC_BASE_URL, value: https://segments.example.com}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_EXPLORER_QUERY__LISTEN_ADDR, value: "[::]:9068"}
+  - it: runs PostgreSQL explorer readers with only explorer-grpc and ops ports
+    template: zinder-service.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        preset: explorer
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: s3
+          endpoint: https://r2.example.com
+          bucket: zinder-segments
+          existingSecret: zinder-s3
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - {name: explorer-grpc, port: 9068, targetPort: explorer-grpc, appProtocol: kubernetes.io/h2c}
+            - {name: ops, port: 9108, targetPort: ops}
+  - it: wires S3 segment-store credentials from a Secret in readersDeployment mode
     template: zinder-workload.yaml
     set:
       zinder:
         enabled: true
         mode: readersDeployment
+        preset: light-wallet
+        node:
+          rpcUrl: http://validator:8232
         postgres:
           existingSecret: zinder-postgres
+        segmentStore:
+          backend: s3
+          endpoint: https://r2.example.com
+          bucket: zinder-segments
+          region: auto
+          prefix: mainnet/
+          addressingStyle: path
+          existingSecret: zinder-s3
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [serve, --readers-only, --preset, light-wallet]
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_STORAGE__SEGMENT_STORE__BACKEND, value: s3}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_STORAGE__SEGMENT_STORE__ENDPOINT, value: https://r2.example.com}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_STORAGE__SEGMENT_STORE__BUCKET, value: zinder-segments}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_STORAGE__SEGMENT_STORE__ACCESS_KEY_ID
+            valueFrom:
+              secretKeyRef: {name: zinder-s3, key: access-key-id}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_STORAGE__SEGMENT_STORE__SECRET_ACCESS_KEY
+            valueFrom:
+              secretKeyRef: {name: zinder-s3, key: secret-access-key}
+  - it: requires node.rpcUrl for wallet PostgreSQL readers
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        preset: wallet
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: http
+          publicBaseUrl: https://segments.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.node.rpcUrl is required in readersDeployment mode for light-wallet and wallet presets
+  - it: requires node.rpcUrl for light-wallet PostgreSQL readers
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        preset: light-wallet
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: http
+          publicBaseUrl: https://segments.example.com
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.node.rpcUrl is required in readersDeployment mode for light-wallet and wallet presets
+  - it: allows explorer PostgreSQL readers without node.rpcUrl
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        preset: explorer
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: http
+          publicBaseUrl: https://segments.example.com
+    asserts:
+      - isKind:
+          of: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [serve, --readers-only, --preset, explorer]
+  - it: requires a PostgreSQL-capable image for readersDeployment
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        image:
+          tag: v0.28.0
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: http
+          publicBaseUrl: https://segments.example.com
     asserts:
       - failedTemplate:
           errorMessage: readersDeployment requires a PostgreSQL-capable Zinder image; set zinder.image.tag or repository
@@ -82,11 +287,146 @@ tests:
       zinder:
         enabled: true
         mode: readersDeployment
-        image:
-          tag: postgres-capable-test
+        node:
+          rpcUrl: http://validator:8232
+        segmentStore:
+          backend: http
+          publicBaseUrl: https://segments.example.com
     asserts:
       - failedTemplate:
           errorMessage: zinder.postgres.existingSecret is required in readersDeployment mode
+  - it: requires segmentStore.backend in readersDeployment mode
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.segmentStore.backend is required in readersDeployment mode
+  - it: rejects an invalid segmentStore.backend in readersDeployment mode
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: fs
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.segmentStore.backend must be s3 or http, got "fs"
+  - it: requires publicBaseUrl when segmentStore.backend is http
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: http
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.segmentStore.publicBaseUrl is required when zinder.segmentStore.backend is http
+  - it: requires endpoint when segmentStore.backend is s3
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: s3
+          bucket: zinder-segments
+          existingSecret: zinder-s3
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.segmentStore.endpoint is required when zinder.segmentStore.backend is s3
+  - it: requires bucket when segmentStore.backend is s3
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: s3
+          endpoint: https://r2.example.com
+          existingSecret: zinder-s3
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.segmentStore.bucket is required when zinder.segmentStore.backend is s3
+  - it: requires an S3 Secret when segmentStore.backend is s3
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: s3
+          endpoint: https://r2.example.com
+          bucket: zinder-segments
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.segmentStore.existingSecret is required when zinder.segmentStore.backend is s3
+  - it: requires accessKeyIdKey when segmentStore.backend is s3
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: s3
+          endpoint: https://r2.example.com
+          bucket: zinder-segments
+          existingSecret: zinder-s3
+          accessKeyIdKey: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.segmentStore.accessKeyIdKey is required when zinder.segmentStore.backend is s3
+  - it: requires secretAccessKeyKey when segmentStore.backend is s3
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: s3
+          endpoint: https://r2.example.com
+          bucket: zinder-segments
+          existingSecret: zinder-s3
+          secretAccessKeyKey: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.segmentStore.secretAccessKeyKey is required when zinder.segmentStore.backend is s3
   - it: mounts an externally managed cookie for a separate node
     template: zinder-workload.yaml
     set:
@@ -185,6 +525,200 @@ tests:
       - matchRegex:
           path: data["zebrad.toml"]
           pattern: 'enable_cookie_auth = true\s+cookie_dir = "/var/run/auth"'
+  - it: wires optional Zebra indexer gRPC listen address and Zinder env var
+    template: zebra-configmap.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: 127.0.0.1:8155
+    asserts:
+      - matchRegex:
+          path: data["zebrad.toml"]
+          pattern: 'indexer_listen_addr = "127\.0\.0\.1:8155"'
+  - it: passes ZINDER_NODE__INDEXER_GRPC_ADDR when configured on a standalone writer
+    template: zinder-workload.yaml
+    set:
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://validator:8232
+      zinder.node.indexerGrpcUrl: http://validator:8155
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__INDEXER_GRPC_ADDR, value: "http://validator:8155"}
+  - it: renders an opt-in snapshot bootstrap initContainer with restricted security
+    template: zinder-workload.yaml
+    set:
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://validator:8232
+      zinder.node.cookieSecret: {name: validator-cookie, key: .cookie}
+      zinder.initSnapshot:
+        enabled: true
+        availabilityUrl: https://segments.example.com/v1/tracks/mainnet-wallet-v1/availability.v1.json
+        publicKeys:
+          - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        minRevision: 7
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: bootstrap-snapshot
+      - equal:
+          path: spec.template.spec.initContainers[0].args
+          value:
+            - snapshot
+            - bootstrap-from-snapshot
+            - --availability-url
+            - https://segments.example.com/v1/tracks/mainnet-wallet-v1/availability.v1.json
+            - --public-key
+            - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+            - --min-revision
+            - "7"
+      - equal:
+          path: spec.template.spec.initContainers[0].securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content: {name: ZINDER_NODE__JSON_RPC_ADDR, value: "http://validator:8232"}
+      - contains:
+          path: spec.template.spec.initContainers[0].volumeMounts
+          content: {name: node-cookie, mountPath: /var/run/auth, readOnly: true}
+  - it: supports legacy source bundles in zinder.initSnapshot
+    template: zinder-workload.yaml
+    set:
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://validator:8232
+      zinder.initSnapshot:
+        enabled: true
+        source: https://snapshots.example.com/edge
+        publicKeys:
+          - abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].args
+          value:
+            - snapshot
+            - bootstrap-from-snapshot
+            - --source
+            - https://snapshots.example.com/edge
+            - --public-key
+            - abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789
+  - it: rejects zinder.initSnapshot in readersDeployment mode
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        node:
+          rpcUrl: http://validator:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: http
+          publicBaseUrl: https://segments.example.com
+        initSnapshot:
+          enabled: true
+          availabilityUrl: https://segments.example.com/v1/tracks/mainnet-wallet-v1/availability.v1.json
+          publicKeys:
+            - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.initSnapshot is only supported in singlePodStatefulSet mode
+  - it: rejects zinder.initSnapshot in paired mode
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.enableCookieAuth: true
+      zinder:
+        enabled: true
+        initSnapshot:
+          enabled: true
+          availabilityUrl: https://segments.example.com/v1/tracks/mainnet-wallet-v1/availability.v1.json
+          publicKeys:
+            - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.initSnapshot requires a running validator node; set zinder.node.rpcUrl in singlePodStatefulSet mode
+  - it: rejects zinder.initSnapshot without a snapshot URL or source
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        node:
+          rpcUrl: http://validator:8232
+        initSnapshot:
+          enabled: true
+          publicKeys:
+            - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.initSnapshot requires either availabilityUrl or source
+  - it: rejects zinder.initSnapshot without a publisher public key
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        node:
+          rpcUrl: http://validator:8232
+        initSnapshot:
+          enabled: true
+          availabilityUrl: https://segments.example.com/v1/tracks/mainnet-wallet-v1/availability.v1.json
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.initSnapshot.publicKeys requires at least one 64-character hex Ed25519 public key
+  - it: rejects zinder.initSnapshot when both availabilityUrl and source are set
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        node:
+          rpcUrl: http://validator:8232
+        initSnapshot:
+          enabled: true
+          availabilityUrl: https://segments.example.com/v1/tracks/mainnet-wallet-v1/availability.v1.json
+          source: https://snapshots.example.com/edge
+          publicKeys:
+            - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.initSnapshot.availabilityUrl and zinder.initSnapshot.source are mutually exclusive
+  - it: rejects malformed publisher public keys in zinder.initSnapshot
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        node:
+          rpcUrl: http://validator:8232
+        initSnapshot:
+          enabled: true
+          availabilityUrl: https://segments.example.com/v1/tracks/mainnet-wallet-v1/availability.v1.json
+          publicKeys:
+            - not-hex
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.initSnapshot.publicKeys entries must be 64 hexadecimal characters, got "not-hex"
+  - it: rejects minRevision with source in zinder.initSnapshot
+    template: zinder-workload.yaml
+    set:
+      zinder:
+        enabled: true
+        node:
+          rpcUrl: http://validator:8232
+        initSnapshot:
+          enabled: true
+          source: https://snapshots.example.com/edge
+          publicKeys:
+            - 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          minRevision: 3
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder.initSnapshot.minRevision is only supported with zinder.initSnapshot.availabilityUrl
   - it: rejects more than one standalone replica with its own store
     template: zinder-service.yaml
     set:
@@ -204,3 +738,544 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: supports one replica
+  - it: wires Basic auth env vars for standalone Zinder using rpc.credentials.existingSecret
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__METHOD, value: basic}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_NODE__AUTH__USERNAME
+            valueFrom:
+              secretKeyRef: {name: zcash-rpc-credentials, key: rpc-user}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_NODE__AUTH__PASSWORD
+            valueFrom:
+              secretKeyRef: {name: zcash-rpc-credentials, key: rpc-password}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__PATH, value: /var/run/auth/.cookie}
+  - it: wires Basic auth env vars for PostgreSQL readers using rpc.credentials.existingSecret
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        preset: wallet
+        node:
+          rpcUrl: http://zebra.example.com:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: http
+          publicBaseUrl: https://segments.example.com
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__METHOD, value: basic}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_NODE__AUTH__USERNAME
+            valueFrom:
+              secretKeyRef: {name: zcash-rpc-credentials, key: rpc-user}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_NODE__AUTH__PASSWORD
+            valueFrom:
+              secretKeyRef: {name: zcash-rpc-credentials, key: rpc-password}
+  - it: creates an RPC Secret for standalone Zinder when rpcUser and rpcPassword are set
+    template: rpc-credentials-secret.yaml
+    release:
+      name: test
+    set:
+      lightwalletd.enabled: false
+      explorer.enabled: false
+      zebra.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      rpc.credentials:
+        rpcUser: zinder
+        rpcPassword: test-password
+    asserts:
+      - isKind:
+          of: Secret
+      - equal:
+          path: metadata.name
+          value: test-node-rpc
+      - equal:
+          path: stringData
+          value: {rpc-user: zinder, rpc-password: test-password}
+  - it: does not create an RPC Secret for standalone Zinder using cookieSecret
+    template: rpc-credentials-secret.yaml
+    set:
+      lightwalletd.enabled: false
+      explorer.enabled: false
+      zebra.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      zinder.node.cookieSecret: {name: validator-cookie, key: .cookie}
+      rpc.credentials:
+        rpcUser: zinder
+        rpcPassword: test-password
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: rejects partial rpc.credentials for standalone Zinder with only rpcUser
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      rpc.credentials.rpcUser: only-user
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder basic auth requires rpc.credentials.existingSecret or both rpc.credentials.rpcUser and rpc.credentials.rpcPassword
+  - it: rejects partial rpc.credentials for standalone Zinder with only rpcPassword
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      rpc.credentials.rpcPassword: only-password
+    asserts:
+      - failedTemplate:
+          errorMessage: zinder basic auth requires rpc.credentials.existingSecret or both rpc.credentials.rpcUser and rpc.credentials.rpcPassword
+  - it: rejects colon in rpcUser for standalone Zinder Basic auth
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      rpc.credentials:
+        rpcUser: "bad:user"
+        rpcPassword: secret
+    asserts:
+      - failedTemplate:
+          errorMessage: rpc.credentials.rpcUser must not contain colons or line endings
+  - it: rejects CR/LF in rpcUser for standalone Zinder Basic auth
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      rpc.credentials:
+        rpcUser: "zinder\n"
+        rpcPassword: secret
+    asserts:
+      - failedTemplate:
+          errorMessage: rpc.credentials.rpcUser must not contain colons or line endings
+  - it: rejects carriage return in rpcUser for standalone Zinder Basic auth
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      rpc.credentials:
+        rpcUser: "zinder\r"
+        rpcPassword: secret
+    asserts:
+      - failedTemplate:
+          errorMessage: rpc.credentials.rpcUser must not contain colons or line endings
+  - it: rejects line endings in rpcPassword for standalone Zinder Basic auth
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: false
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.example.com:8232
+      rpc.credentials:
+        rpcUser: zinder
+        rpcPassword: "secret\n"
+    asserts:
+      - failedTemplate:
+          errorMessage: rpc.credentials.rpcPassword must not contain line endings (Zebra trims CR/LF from rpc_password_file while env-based clients such as Zinder send raw bytes)
+  - it: rejects rpc.credentials with default chart Zebra URL when staticAuth is disabled
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: true
+      zinder.enabled: true
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - failedTemplate:
+          errorMessage: "rpc.credentials is configured for Zinder targeting chart-managed Zebra (zebra) without zebra.rpc.staticAuth.enabled; set zebra.rpc.staticAuth.enabled: true alongside zinder.node.rpcUrl (with zebra.rpc.enableCookieAuth: false)"
+  - it: rejects rpc.credentials with null rpcUrl when staticAuth is disabled
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: true
+      zinder.enabled: true
+      zinder.node.rpcUrl: null
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - failedTemplate:
+          errorMessage: "rpc.credentials is configured for Zinder targeting chart-managed Zebra (zebra) without zebra.rpc.staticAuth.enabled; set zebra.rpc.staticAuth.enabled: true alongside zinder.node.rpcUrl (with zebra.rpc.enableCookieAuth: false)"
+  - it: rejects rpc.credentials with explicit chart Zebra URL when staticAuth is disabled
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: true
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra:8232
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - failedTemplate:
+          errorMessage: "rpc.credentials is configured for Zinder targeting chart-managed Zebra (zebra) without zebra.rpc.staticAuth.enabled; set zebra.rpc.staticAuth.enabled: true alongside zinder.node.rpcUrl (with zebra.rpc.enableCookieAuth: false)"
+  - it: rejects rpc.credentials with explicit chart Zebra FQDN when staticAuth is disabled
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: true
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra.zcash.svc.cluster.local:8232
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - failedTemplate:
+          errorMessage: "rpc.credentials is configured for Zinder targeting chart-managed Zebra (zebra) without zebra.rpc.staticAuth.enabled; set zebra.rpc.staticAuth.enabled: true alongside zinder.node.rpcUrl (with zebra.rpc.enableCookieAuth: false)"
+  - it: rejects rpc.credentials with explicit cookie-Zebra URL when staticAuth is disabled
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: true
+      zebra.rpc.enableCookieAuth: true
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://zebra:8232
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - failedTemplate:
+          errorMessage: "rpc.credentials is configured for Zinder targeting chart-managed Zebra (zebra) without zebra.rpc.staticAuth.enabled; set zebra.rpc.staticAuth.enabled: true alongside zinder.node.rpcUrl (with zebra.rpc.enableCookieAuth: false)"
+  - it: rejects rpc.credentials in readersDeployment targeting chart Zebra without staticAuth
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: true
+      zinder:
+        enabled: true
+        mode: readersDeployment
+        preset: wallet
+        node:
+          rpcUrl: http://zebra:8232
+        postgres:
+          existingSecret: zinder-postgres
+        segmentStore:
+          backend: http
+          publicBaseUrl: https://segments.example.com
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - failedTemplate:
+          errorMessage: "rpc.credentials is configured for Zinder targeting chart-managed Zebra (zebra) without zebra.rpc.staticAuth.enabled; set zebra.rpc.staticAuth.enabled: true alongside zinder.node.rpcUrl (with zebra.rpc.enableCookieAuth: false)"
+  - it: allows rpc.credentials for an external validator when chart Zebra is enabled without staticAuth
+    template: zinder-workload.yaml
+    set:
+      lightwalletd.enabled: false
+      zebra.enabled: true
+      zinder.enabled: true
+      zinder.node.rpcUrl: http://external-validator.example.com:8232
+      rpc.credentials.existingSecret: zcash-rpc-credentials
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__METHOD, value: basic}
+  - it: exposes indexer-grpc on the zebra Service for examples/zinder-zebra.yaml
+    template: zebra-service.yaml
+    values:
+      - ../../../examples/zinder-zebra.yaml
+    asserts:
+      - contains:
+          path: spec.ports
+          content: {name: rpc, port: 8232, targetPort: 8232, protocol: TCP}
+      - contains:
+          path: spec.ports
+          content: {name: indexer-grpc, port: 8155, targetPort: 8155, protocol: TCP}
+  - it: wires Basic auth on Zinder for examples/zinder-zebra.yaml
+    template: zinder-workload.yaml
+    values:
+      - ../../../examples/zinder-zebra.yaml
+    asserts:
+      - isKind:
+          of: StatefulSet
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__METHOD, value: basic}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__JSON_RPC_ADDR, value: "http://zebra:8232"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__INDEXER_GRPC_ADDR, value: "http://zebra:8155"}
+  - it: renders examples/gke-autopilot-zinder.yaml as separate Basic-auth StatefulSets with indexer-grpc
+    template: zebra-service.yaml
+    values:
+      - ../../../examples/gke-autopilot-zinder.yaml
+    asserts:
+      - contains:
+          path: spec.ports
+          content: {name: rpc, port: 8232, targetPort: 8232, protocol: TCP}
+      - contains:
+          path: spec.ports
+          content: {name: indexer-grpc, port: 8155, targetPort: 8155, protocol: TCP}
+  - it: wires Basic auth and Hyperdisk placement on Zinder for examples/gke-autopilot-zinder.yaml
+    template: zinder-workload.yaml
+    values:
+      - ../../../examples/gke-autopilot-zinder.yaml
+    asserts:
+      - isKind:
+          of: StatefulSet
+      - equal:
+          path: spec.template.spec.nodeSelector
+          value:
+            cloud.google.com/compute-class: Performance
+            cloud.google.com/machine-family: c3
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__METHOD, value: basic}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__JSON_RPC_ADDR, value: "http://zebra:8232"}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__INDEXER_GRPC_ADDR, value: "http://zebra:8155"}
+  - it: wires Basic auth for examples/zinder-standalone.yaml
+    template: zinder-workload.yaml
+    values:
+      - ../../../examples/zinder-standalone.yaml
+    asserts:
+      - isKind:
+          of: StatefulSet
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__METHOD, value: basic}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_NODE__AUTH__USERNAME
+            valueFrom:
+              secretKeyRef: {name: zcash-rpc-credentials, key: rpc-user}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ZINDER_NODE__AUTH__PASSWORD
+            valueFrom:
+              secretKeyRef: {name: zcash-rpc-credentials, key: rpc-password}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ZINDER_NODE__AUTH__PATH, value: /var/run/auth/.cookie}
+  - it: exposes indexer-grpc on the zebra Service for wildcard IPv6 bind
+    template: zebra-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[::]:8155"
+    asserts:
+      - contains:
+          path: spec.ports
+          content: {name: indexer-grpc, port: 8155, targetPort: 8155, protocol: TCP}
+  - it: omits indexer-grpc on the zebra Service for loopback IPv4 listen address
+    template: zebra-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "127.0.0.1:8155"
+    asserts:
+      - lengthEqual:
+          path: spec.ports
+          count: 1
+      - equal:
+          path: spec.ports[0].name
+          value: rpc
+  - it: renders 127.0.0.2:8155 in ConfigMap and omits indexer-grpc on the zebra Service
+    template: zebra-configmap.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "127.0.0.2:8155"
+    asserts:
+      - matchRegex:
+          path: data["zebrad.toml"]
+          pattern: 'indexer_listen_addr = "127\.0\.0\.2:8155"'
+  - it: omits indexer-grpc on the zebra Service for 127.0.0.2 loopback address
+    template: zebra-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "127.0.0.2:8155"
+    asserts:
+      - lengthEqual:
+          path: spec.ports
+          count: 1
+  - it: omits indexer-grpc on the zebra Service for loopback IPv6 listen address
+    template: zebra-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[::1]:8155"
+    asserts:
+      - lengthEqual:
+          path: spec.ports
+          count: 1
+  - it: renders expanded IPv6 loopback in ConfigMap and omits indexer-grpc on the zebra Service
+    template: zebra-configmap.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[0:0:0:0:0:0:0:1]:8155"
+    asserts:
+      - matchRegex:
+          path: data["zebrad.toml"]
+          pattern: 'indexer_listen_addr = "\[0:0:0:0:0:0:0:1\]:8155"'
+  - it: omits indexer-grpc on the zebra Service for expanded IPv6 loopback address
+    template: zebra-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[0:0:0:0:0:0:0:1]:8155"
+    asserts:
+      - lengthEqual:
+          path: spec.ports
+          count: 1
+  - it: renders uncompressed dotted-tail IPv6 loopback in ConfigMap
+    template: zebra-configmap.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[0:0:0:0:0:0:0.0.0.1]:8155"
+    asserts:
+      - matchRegex:
+          path: data["zebrad.toml"]
+          pattern: 'indexer_listen_addr = "\[0:0:0:0:0:0:0\.0\.0\.1\]:8155"'
+  - it: omits indexer-grpc on the zebra Service for uncompressed dotted-tail IPv6 loopback
+    template: zebra-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[0:0:0:0:0:0:0.0.0.1]:8155"
+    asserts:
+      - lengthEqual:
+          path: spec.ports
+          count: 1
+  - it: renders compressed dotted-tail IPv6 loopback in ConfigMap
+    template: zebra-configmap.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[::0.0.0.1]:8155"
+    asserts:
+      - matchRegex:
+          path: data["zebrad.toml"]
+          pattern: 'indexer_listen_addr = "\[::0\.0\.0\.1\]:8155"'
+  - it: omits indexer-grpc on the zebra Service for compressed dotted-tail IPv6 loopback
+    template: zebra-service.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[::0.0.0.1]:8155"
+    asserts:
+      - lengthEqual:
+          path: spec.ports
+          count: 1
+  - it: rejects leading-zero IPv4 octet in indexerListenAddr
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "01.2.3.4:8155"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr must be a valid IPv4 SocketAddr"
+  # zebra-statefulset.yaml renders zebra-configmap.yaml for checksum/config, so Helm
+  # attributes shared zebraIndexerGrpcPort failures to zebra-statefulset.yaml.
+  - it: rejects localhost indexerListenAddr via shared zebraIndexerGrpcPort helper
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "localhost:8155"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr must be a numeric SocketAddr"
+  - it: rejects triple-colon IPv6 indexerListenAddr
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "[:::]:8155"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr must be a valid IPv6 SocketAddr"
+  - it: rejects out-of-range IPv4 octets in indexerListenAddr
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "999.999.999.999:8155"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr must be a valid IPv4 SocketAddr"
+  - it: rejects indexerListenAddr colliding with Mainnet JSON-RPC port
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "0.0.0.0:8232"
+    asserts:
+      - failedTemplate:
+          errorPattern: "collides with Zebra's JSON-RPC port 8232"
+  - it: rejects indexerListenAddr colliding with Testnet JSON-RPC port
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.testnet: true
+      zebra.rpc.indexerListenAddr: "0.0.0.0:18232"
+    asserts:
+      - failedTemplate:
+          errorPattern: "collides with Zebra's JSON-RPC port 18232"
+  - it: rejects malformed indexerListenAddr without a port
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "0.0.0.0"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr must be a numeric SocketAddr"
+  - it: rejects unbracketed IPv6 indexerListenAddr
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "::1:8155"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr must be a numeric SocketAddr"
+  - it: rejects indexerListenAddr port out of range
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "0.0.0.0:65536"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr port must be between 1 and 65535"
+  - it: rejects indexerListenAddr port zero
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "0.0.0.0:0"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr port must be between 1 and 65535"
+  - it: rejects indexerListenAddr with leading-zero port
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "0.0.0.0:08155"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr port must be between 1 and 65535"
+  - it: rejects indexerListenAddr with huge port overflow
+    template: zebra-statefulset.yaml
+    set:
+      zebra.enabled: true
+      zebra.rpc.indexerListenAddr: "0.0.0.0:99999999999999999999"
+    asserts:
+      - failedTemplate:
+          errorPattern: "zebra\\.rpc\\.indexerListenAddr port must be between 1 and 65535"

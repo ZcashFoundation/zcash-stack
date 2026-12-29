@@ -77,29 +77,203 @@ true
 {{- end -}}
 
 {{/*
+zcash-stack.validateRpcCredentialChars - fail closed on characters that break HTTP Basic
+auth or differ between Zebra's password file reader and env-based clients.
+*/}}
+{{- define "zcash-stack.validateRpcCredentialChars" -}}
+{{- if not .existingSecret -}}
+{{- if regexMatch "[:\\r\\n]" (toString .rpcUser) -}}
+{{- fail "rpc.credentials.rpcUser must not contain colons or line endings" -}}
+{{- end -}}
+{{- if regexMatch "[\\r\\n]" (toString .rpcPassword) -}}
+{{- fail "rpc.credentials.rpcPassword must not contain line endings (Zebra trims CR/LF from rpc_password_file while env-based clients such as Zinder send raw bytes)" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+zcash-stack.isValidIpv4 - returns "true" when the input is a strict dotted-quad IPv4
+address with octets 0..255 and no leading zeros.
+*/}}
+{{- define "zcash-stack.isValidIpv4" -}}
+{{- $octets := splitList "." . -}}
+{{- if eq (len $octets) 4 -}}
+{{- $ok := true -}}
+{{- range $octets -}}
+{{- if not (regexMatch "^(0|[1-9][0-9]{0,2})$" .) -}}
+{{- $ok = false -}}
+{{- else if gt (int .) 255 -}}
+{{- $ok = false -}}
+{{- end -}}
+{{- end -}}
+{{- if $ok -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+zcash-stack.zebraIndexerGrpcPort - validate zebra.rpc.indexerListenAddr strictly as a
+numeric SocketAddr (matching Rust std::net::SocketAddr), reject collisions with Zebra's
+JSON-RPC port, and return the decimal port only for non-loopback addresses.
+*/}}
+{{- define "zcash-stack.zebraIndexerGrpcPort" -}}
+{{- with .Values.zebra.rpc.indexerListenAddr -}}
+{{- $addr := toString . -}}
+{{- $host := "" -}}
+{{- $portStr := "" -}}
+{{- $isLoopback := false -}}
+{{- if hasPrefix "[" $addr -}}
+{{- if not (regexMatch "^\\[[0-9A-Fa-f:.]+\\]:[0-9]+$" $addr) -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr must be a numeric SocketAddr host:port (for example \"0.0.0.0:8155\" or \"[::]:8155\"), got %q" $addr) -}}
+{{- end -}}
+{{- $parts := splitList "]:" (trimPrefix "[" $addr) -}}
+{{- $host = index $parts 0 -}}
+{{- $portStr = index $parts 1 -}}
+{{- if or (contains ":::" $host) (gt (len (splitList "::" $host)) 2) (and (hasPrefix ":" $host) (not (hasPrefix "::" $host))) (and (hasSuffix ":" $host) (not (hasSuffix "::" $host))) -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr must be a valid IPv6 SocketAddr (for example \"[::]:8155\"), got %q" $addr) -}}
+{{- end -}}
+{{- $hasCompression := contains "::" $host -}}
+{{- $halves := splitList "::" $host -}}
+{{- $leftGroups := list -}}
+{{- $rightGroups := list -}}
+{{- if index $halves 0 -}}
+{{- $leftGroups = splitList ":" (index $halves 0) -}}
+{{- end -}}
+{{- if and $hasCompression (index $halves 1) -}}
+{{- $rightGroups = splitList ":" (index $halves 1) -}}
+{{- end -}}
+{{- $prefixGroups := list -}}
+{{- $lastGroup := "" -}}
+{{- $hasIpv4Tail := false -}}
+{{- if $hasCompression -}}
+{{- $prefixGroups = $leftGroups -}}
+{{- if gt (len $rightGroups) 0 -}}
+{{- $lastIdx := sub (len $rightGroups) 1 -}}
+{{- $lastGroup = index $rightGroups $lastIdx -}}
+{{- range $i, $g := $rightGroups -}}
+{{- if lt $i $lastIdx -}}
+{{- $prefixGroups = append $prefixGroups $g -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- else -}}
+{{- $lastIdx := sub (len $leftGroups) 1 -}}
+{{- $lastGroup = index $leftGroups $lastIdx -}}
+{{- range $i, $g := $leftGroups -}}
+{{- if lt $i $lastIdx -}}
+{{- $prefixGroups = append $prefixGroups $g -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $prefixGroups -}}
+{{- if not (regexMatch "^[0-9A-Fa-f]{1,4}$" .) -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr must be a valid IPv6 SocketAddr, got %q" $addr) -}}
+{{- end -}}
+{{- end -}}
+{{- $groupCount := len $prefixGroups -}}
+{{- if $lastGroup -}}
+{{- if contains "." $lastGroup -}}
+{{- if not (eq (include "zcash-stack.isValidIpv4" $lastGroup) "true") -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr must be a valid IPv6 SocketAddr, got %q" $addr) -}}
+{{- end -}}
+{{- $hasIpv4Tail = true -}}
+{{- $groupCount = add $groupCount 2 -}}
+{{- else -}}
+{{- if not (regexMatch "^[0-9A-Fa-f]{1,4}$" $lastGroup) -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr must be a valid IPv6 SocketAddr, got %q" $addr) -}}
+{{- end -}}
+{{- $groupCount = add $groupCount 1 -}}
+{{- end -}}
+{{- end -}}
+{{- if or (and $hasCompression (ge $groupCount 8)) (and (not $hasCompression) (ne $groupCount 8)) -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr must be a valid IPv6 SocketAddr, got %q" $addr) -}}
+{{- end -}}
+{{- $allPrefixZero := true -}}
+{{- range $prefixGroups -}}
+{{- if not (regexMatch "^0+$" .) -}}
+{{- $allPrefixZero = false -}}
+{{- end -}}
+{{- end -}}
+{{- if and $allPrefixZero (or (and $hasIpv4Tail (eq $lastGroup "0.0.0.1")) (and (not $hasIpv4Tail) $lastGroup (regexMatch "^0*1$" $lastGroup))) -}}
+{{- $isLoopback = true -}}
+{{- end -}}
+{{- else -}}
+{{- if not (regexMatch "^([0-9]{1,3}\\.){3}[0-9]{1,3}:[0-9]+$" $addr) -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr must be a numeric SocketAddr host:port (for example \"0.0.0.0:8155\" or \"[::]:8155\"), got %q" $addr) -}}
+{{- end -}}
+{{- $parts := splitList ":" $addr -}}
+{{- $host = index $parts 0 -}}
+{{- $portStr = index $parts 1 -}}
+{{- if not (eq (include "zcash-stack.isValidIpv4" $host) "true") -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr must be a valid IPv4 SocketAddr (for example \"0.0.0.0:8155\"), got %q" $addr) -}}
+{{- end -}}
+{{- $isLoopback = eq (index (splitList "." $host) 0) "127" -}}
+{{- end -}}
+{{- if or (hasPrefix "0" $portStr) (gt (len $portStr) 5) -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr port must be between 1 and 65535, got %q" $addr) -}}
+{{- end -}}
+{{- $port := int $portStr -}}
+{{- if or (lt $port 1) (gt $port 65535) -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr port must be between 1 and 65535, got %q" $addr) -}}
+{{- end -}}
+{{- $rpcPort := ternary 18232 8232 $.Values.zebra.testnet -}}
+{{- if eq $port $rpcPort -}}
+{{- fail (printf "zebra.rpc.indexerListenAddr port %d collides with Zebra's JSON-RPC port %d" $port $rpcPort) -}}
+{{- end -}}
+{{- if not $isLoopback -}}
+{{- printf "%d" $port -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 zcash-stack.validateZebraRpcAuth - fail closed on static-auth conflicts.
 Static auth reuses rpc.credentials and cannot be combined with cookie auth or a
 paired Zinder (that mode only exists to share the cookie file).
 */}}
 {{- define "zcash-stack.validateZebraRpcAuth" -}}
-{{- if eq (include "zcash-stack.zebraStaticAuthEnabled" .) "true" -}}
+{{- $credentials := .Values.rpc.credentials -}}
+{{- $staticAuth := eq (include "zcash-stack.zebraStaticAuthEnabled" .) "true" -}}
+{{- if $staticAuth -}}
 {{- if .Values.zebra.rpc.enableCookieAuth -}}
 {{- fail "zebra.rpc.staticAuth.enabled and zebra.rpc.enableCookieAuth cannot both be true" -}}
 {{- end -}}
-{{- $credentials := .Values.rpc.credentials -}}
 {{- if not (or $credentials.existingSecret (and $credentials.rpcUser $credentials.rpcPassword)) -}}
 {{- fail "zebra.rpc.staticAuth.enabled requires rpc.credentials.existingSecret or both rpc.credentials.rpcUser and rpc.credentials.rpcPassword" -}}
 {{- end -}}
-{{- if not $credentials.existingSecret -}}
-{{- if regexMatch "[:\\r\\n]" (toString $credentials.rpcUser) -}}
-{{- fail "rpc.credentials.rpcUser must not contain colons or line endings" -}}
-{{- end -}}
-{{- if regexMatch "[\\r\\n]" (toString $credentials.rpcPassword) -}}
-{{- fail "rpc.credentials.rpcPassword must not contain line endings (Zebra trims CR/LF from rpc_password_file while env-based clients such as Zinder send raw bytes)" -}}
-{{- end -}}
-{{- end -}}
+{{- include "zcash-stack.validateRpcCredentialChars" $credentials -}}
 {{- if and .Values.zinder.enabled (eq .Values.zinder.mode "singlePodStatefulSet") (not .Values.zinder.node.rpcUrl) -}}
 {{- fail "paired Zinder only shares Zebra's cookie; set zinder.node.rpcUrl or disable zebra.rpc.staticAuth.enabled" -}}
+{{- end -}}
+{{- else -}}
+{{- $hasAnyRpcCreds := or $credentials.existingSecret $credentials.rpcUser $credentials.rpcPassword -}}
+{{- $paired := eq (include "zcash-stack.zinderPaired" .) "true" -}}
+{{- if and .Values.zinder.enabled .Values.zebra.enabled (not $paired) (not .Values.zinder.node.cookieSecret.name) $hasAnyRpcCreds -}}
+{{- $url := .Values.zinder.node.rpcUrl | default "" | toString | trim -}}
+{{- $targetsChartZebra := false -}}
+{{- if not $url -}}
+{{- $targetsChartZebra = eq .Values.zinder.mode "singlePodStatefulSet" -}}
+{{- else -}}
+{{- $withoutScheme := regexReplaceAll "^[a-zA-Z][a-zA-Z0-9+.-]*://" $url "" -}}
+{{- $authority := index (splitList "/" $withoutScheme) 0 -}}
+{{- $authority = index (splitList "?" $authority) 0 -}}
+{{- $authority = index (splitList "#" $authority) 0 -}}
+{{- if contains "@" $authority -}}
+{{- $atParts := splitList "@" $authority -}}
+{{- $authority = index $atParts (sub (len $atParts) 1) -}}
+{{- end -}}
+{{- $rpcHost := "" -}}
+{{- if hasPrefix "[" $authority -}}
+{{- $rpcHost = index (splitList "]" (trimPrefix "[" $authority)) 0 -}}
+{{- else -}}
+{{- $rpcHost = index (splitList ":" $authority) 0 -}}
+{{- end -}}
+{{- $rpcHost = lower (trimSuffix "." $rpcHost) -}}
+{{- $zebraName := lower (toString .Values.zebra.name) -}}
+{{- $targetsChartZebra = or (eq $rpcHost $zebraName) (hasPrefix (printf "%s." $zebraName) $rpcHost) -}}
+{{- end -}}
+{{- if $targetsChartZebra -}}
+{{- fail (printf "rpc.credentials is configured for Zinder targeting chart-managed Zebra (%s) without zebra.rpc.staticAuth.enabled; set zebra.rpc.staticAuth.enabled: true alongside zinder.node.rpcUrl (with zebra.rpc.enableCookieAuth: false)" .Values.zebra.name) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

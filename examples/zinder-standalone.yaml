@@ -1,0 +1,23 @@
+# Standalone Zinder connecting to an existing Zebra validator node with HTTP
+# Basic authentication. Replace rpcUrl (and optionally indexerGrpcUrl) with
+# your validator endpoint, and pre-create zcash-rpc-credentials with rpc-user
+# and rpc-password keys stored without trailing newlines.
+# If the validator uses cookie auth instead, omit rpc.credentials and set
+# zinder.node.cookieSecret.name and key.
+lightwalletd:
+  enabled: false
+
+rpc:
+  credentials:
+    existingSecret: zcash-rpc-credentials
+
+zinder:
+  enabled: true
+  mode: singlePodStatefulSet
+  preset: wallet
+  node:
+    rpcUrl: http://zebra.example.com:8232
+    indexerGrpcUrl: http://zebra.example.com:8155
+  volumes:
+    data:
+      size: 500Gi

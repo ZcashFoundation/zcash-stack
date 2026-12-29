@@ -16,12 +16,16 @@ webzjs:
 zinder:
   enabled: true
   mode: readersDeployment
+  preset: wallet
   replicas: 2
-  image:
-    tag: postgres-capable-test
+  node:
+    rpcUrl: http://zebra:8232
   postgres:
     existingSecret: zinder-postgres
     existingSecretKey: reader-dsn
+  segmentStore:
+    backend: http
+    publicBaseUrl: https://segments.example.com
 gatewayApi:
   enabled: true
   parentRefs:
@@ -42,9 +46,6 @@ gatewayApi:
     zinderQuery:
       enabled: true
       hostnames: [query.example.com]
-    zinderExplorer:
-      enabled: true
-      hostnames: [explorer-grpc.example.com]
   http:
     explorer:
       enabled: true
@@ -52,6 +53,3 @@ gatewayApi:
     webzjs:
       enabled: true
       hostnames: [webzjs.example.com]
-    zinder:
-      enabled: true
-      hostnames: [cipherscan.example.com]
