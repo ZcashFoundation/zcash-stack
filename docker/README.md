@@ -50,7 +50,7 @@ If you choose to use a Docker Compose configuration different than the default (
 docker compose -f compose.arm.yaml up --detach`
 ```
 
-For a turnkey Zebra 8.0.1 and Zinder v1.0.0-beta.3 stack using HTTP Basic
+For a turnkey Zebra 8.0.1 and Zinder v1.0.0-beta.4 stack using HTTP Basic
 authentication and Zebra indexer gRPC streaming, set
 `ZINDER_NODE__AUTH__PASSWORD` (without trailing newlines; optionally override
 `ZEBRA_RPC__RPC_USER`, which defaults to `zinder`) and use
