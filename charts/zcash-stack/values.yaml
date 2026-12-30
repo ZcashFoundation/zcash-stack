@@ -126,14 +126,14 @@ zebra:
   rpc:
     enableCookieAuth: false
     # Optional Zebra indexer gRPC listen address (for example "0.0.0.0:8155" for
-    # separate Zebra + Zinder StatefulSets, or "127.0.0.1:8155" when paired).
+    # separate Zebra + Zinder StatefulSets).
     # Non-loopback addresses are also exposed as the indexer-grpc Service port.
     # Empty leaves the indexer gRPC listener disabled.
     indexerListenAddr: ""
     # Fixed HTTP Basic credentials from rpc.credentials (Zebra 7.2.0+), recommended
     # for separate Zebra + Zinder StatefulSets. The password is mounted as a file;
     # Zebra rejects ZEBRA_RPC__RPC_PASSWORD. Mutually exclusive with enableCookieAuth.
-    # Cookie-paired Zinder only shares a cookie, so set zinder.node.rpcUrl with staticAuth.
+    # Set zinder.node.rpcUrl when connecting Zinder to Zebra with staticAuth.
     staticAuth:
       enabled: false
 
@@ -655,7 +655,7 @@ zinder:
   mode: singlePodStatefulSet
   # Deployment preset: light-wallet, wallet, or explorer.
   preset: wallet
-  # Defaults to 1 when standalone. When paired, follows Zebra.
+  # Defaults to 1. When paired with chart Zebra, omit this value or match zebra.replicas.
   replicas: null
   image:
     repository: ghcr.io/zcashfoundation/zinder
@@ -666,17 +666,17 @@ zinder:
   # Empty uses the chart's Mainnet/Testnet selection.
   network: ""
   node:
-    # Set a URL (for example http://zebra:8232) for separate Zebra + Zinder
-    # StatefulSets with HTTP Basic auth (recommended) or an external validator.
-    # Leaving rpcUrl empty selects chart Zebra (or cookie-paired mode when
-    # zebra.rpc.enableCookieAuth is true). Only explorer readers can omit it.
+    # Required when zebra.rpc.staticAuth is enabled, when using an external
+    # validator, and for light-wallet or wallet readers (explorer readers can
+    # omit it). In singlePodStatefulSet mode without staticAuth, an empty rpcUrl
+    # selects chart Zebra. With zebra.rpc.enableCookieAuth it also runs Zinder in
+    # the Zebra StatefulSet, which is kept for backward compatibility.
     rpcUrl: ""
-    # Optional Zebra indexer gRPC URL (for example http://zebra:8155 or
-    # http://127.0.0.1:8155 when paired) enabling streaming mempool updates and
-    # tip wakeups on singlePodStatefulSet writers.
+    # Optional Zebra indexer gRPC URL (for example http://zebra:8155) enabling
+    # streaming mempool updates and tip wakeups on singlePodStatefulSet writers.
     indexerGrpcUrl: ""
-    # Optional cookie Secret for external validators using cookie auth instead
-    # of HTTP Basic auth (rpc.credentials).
+    # Optional cookie Secret for external cookie-only validators (such as Zakura)
+    # instead of HTTP Basic auth (rpc.credentials).
     cookieSecret:
       name: ""
       key: .cookie

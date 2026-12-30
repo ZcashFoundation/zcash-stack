@@ -268,9 +268,8 @@ chart creates one. Store Secret values without trailing newlines (`printf '%s'`)
 trailing CR/LF from `rpc_password_file`, while env-based clients such as Zinder and lightwalletd
 send the exact Secret bytes. The chart mounts the password file read-only and sets `ZEBRA_RPC__RPC_PASSWORD_FILE`.
 Do not set `ZEBRA_RPC__RPC_PASSWORD`; Zebra rejects that variable. Static auth and
-`zebra.rpc.enableCookieAuth` cannot both be true. Static HTTP Basic auth is the recommended
-mode for Zinder with separate Zebra and Zinder StatefulSets; if you instead use cookie-paired
-Zinder, leave `zebra.rpc.staticAuth.enabled` false and `zinder.node.rpcUrl` empty.
+`zebra.rpc.enableCookieAuth` cannot both be true. Use static HTTP Basic auth
+(`zebra.rpc.staticAuth.enabled: true` and `rpc.credentials`) for Zinder with Zebra.
 
 ### Zinder
 
@@ -365,20 +364,27 @@ zinder:
     existingSecret: zinder-s3
 ```
 
-As an optional alternative, you can pair Zinder with a chart-managed Zebra using cookie
-authentication. Enable both workloads, set `zebra.rpc.enableCookieAuth: true`, and leave
-`zinder.node.rpcUrl` empty. The chart runs Zinder in the Zebra StatefulSet, where both
-containers share `/var/run/auth/.cookie` under UID 10001 with separate claims. Optionally set
-`zebra.rpc.indexerListenAddr: "127.0.0.1:8155"` and
-`zinder.node.indexerGrpcUrl: http://127.0.0.1:8155` for loopback indexer gRPC streaming (the
-`zebra` Service omits loopback `indexer-grpc` ports). The pod uses Zebra's scheduling
-settings, and both claims share the same retention policy. This mode supports one replica, so
-a paired Zinder needs `zebra.replicas: 1`: each replica keeps its own store, and a cursor
-issued by one is rejected by another. Adding the Zinder claim changes the immutable claim
-template, so plan a StatefulSet recreation or a fresh release before enabling pairing on an
-existing deployment. For an external validator using cookie auth, set `zinder.node.rpcUrl`
-and `zinder.node.cookieSecret.name`, keeping the current cookie in its `.cookie` key (or
-override `zinder.node.cookieSecret.key`). Zebra's cookie changes on restart.
+For an external cookie-only validator such as Zakura, set `zinder.node.rpcUrl` and
+`zinder.node.cookieSecret.name`, keeping the current cookie in its `.cookie` key (or override
+`zinder.node.cookieSecret.key`). For Zebra, use HTTP Basic authentication
+(`zebra.rpc.staticAuth.enabled: true` with `rpc.credentials`, such as `zcash-rpc-credentials`)
+instead of cookie authentication.
+
+For TLS on chart deployments, use the chart's Envoy Gateway API route (`gatewayApi.grpc.zinder`)
+or an L7 load balancer: this chart exposes no values for Zinder TLS environment variables or
+certificate mounts and renders a `ClusterIP` Service on port `9067` with
+`appProtocol: kubernetes.io/h2c`. The chart's Gateway route sets no load-balancing policy, so
+for multi-replica `readersDeployment` deployments, operators must add connection affinity via
+source-address hashing (for example, Envoy `ring_hash`) or connection-level L4 balancing so
+wallet connections stay on one reader; per-client fairness behind a proxy also requires
+`ZINDER_LIGHTWALLETD__TRUST_PROXY_CLIENT_ADDRESS=true` (also not exposed by the chart) with a
+proxy that overwrites `x-zinder-client-address`. Direct Zinder TLS
+(`ZINDER_LIGHTWALLETD__TLS__CERT_PATH` or `ZINDER_LIGHTWALLETD__TLS__CERT_PEM`, and
+`ZINDER_LIGHTWALLETD__TLS__KEY_PATH` or `ZINDER_LIGHTWALLETD__TLS__KEY_PEM`, forwarding port
+`443 -> 9067`) avoids an HTTP/2 proxy hop and gives per-connection fairness for a single-host
+deployment outside this chart (VM or Docker Compose) or via a post-render patch with a
+user-managed `443 -> 9067` Service. Separately from TLS, `ZINDER_LIGHTWALLETD__PUBLIC_STATUS=true`
+optionally exposes `GET /status` on the gRPC listener.
 
 Turnkey Zinder examples:
 
