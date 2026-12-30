@@ -659,8 +659,8 @@ zinder:
   replicas: null
   image:
     repository: ghcr.io/zcashfoundation/zinder
-    tag: v1.0.0-beta.3
-    hash: 6d9134b0cdb79b30cdb93710377a981c6cbb4a1b05613b8f5f1493d43f1735e2
+    tag: v1.0.0-beta.4
+    hash: 168b4a1f89d1671c8b498969611aca32befb76e25e5ffe47949d3e19200c7b67
     pullPolicy: IfNotPresent
 
   # Empty uses the chart's Mainnet/Testnet selection.
@@ -701,7 +701,7 @@ zinder:
 
   # Opt-in verified canonical snapshot bootstrap initContainer for standalone
   # singlePodStatefulSet deployments with an empty data volume. Disable after
-  # bootstrap completes: v1.0.0-beta.3 is distroless (no shell) and
+  # bootstrap completes: v1.0.0-beta.4 is distroless (no shell) and
   # bootstrap-from-snapshot refuses non-empty canonical stores.
   initSnapshot:
     enabled: false

@@ -1,4 +1,4 @@
-# Turnkey Docker Compose running Zebra 8.0.1 and Zinder v1.0.0-beta.3 with
+# Turnkey Docker Compose running Zebra 8.0.1 and Zinder v1.0.0-beta.4 with
 # HTTP Basic authentication and Zebra indexer gRPC streaming.
 # Set ZINDER_NODE__AUTH__PASSWORD without trailing newlines (and optionally
 # ZEBRA_RPC__RPC_USER, defaulting to zinder, without colons or line endings).
@@ -39,7 +39,7 @@ services:
       - zcash-network
 
   zinder:
-    image: ghcr.io/zcashfoundation/zinder:v1.0.0-beta.3@sha256:6d9134b0cdb79b30cdb93710377a981c6cbb4a1b05613b8f5f1493d43f1735e2
+    image: ghcr.io/zcashfoundation/zinder:v1.0.0-beta.4@sha256:168b4a1f89d1671c8b498969611aca32befb76e25e5ffe47949d3e19200c7b67
     restart: unless-stopped
     stop_grace_period: 30s
     mem_limit: ${ZINDER_MEMORY_LIMIT:-16g}

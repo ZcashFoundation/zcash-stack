@@ -5,7 +5,7 @@
 #   kubectl create secret generic zcash-rpc-credentials \
 #     --from-literal=rpc-user=zinder \
 #     --from-literal=rpc-password="$(openssl rand -hex 32)"
-# Pin Zebra to 8.0.1 for indexer gRPC streaming alongside Zinder v1.0.0-beta.3.
+# Pin Zebra to 8.0.1 for indexer gRPC streaming alongside Zinder v1.0.0-beta.4.
 lightwalletd:
   enabled: false
 

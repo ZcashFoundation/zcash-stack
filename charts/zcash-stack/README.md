@@ -273,7 +273,7 @@ Do not set `ZEBRA_RPC__RPC_PASSWORD`; Zebra rejects that variable. Static auth a
 
 ### Zinder
 
-Set `zinder.enabled: true` to run Zinder `v1.0.0-beta.3` (pinned by digest). Upgrading from
+Set `zinder.enabled: true` to run Zinder `v1.0.0-beta.4` (pinned by digest). Upgrading from
 Zinder `0.x` to `1.0` requires building a fresh store. The default preset is now `wallet`,
 so deployments needing Explorer or Cipherscan ports (`9068` and `9070`) should set
 `zinder.preset: explorer`. The chart emits only the listener environment variables, Service
@@ -329,7 +329,7 @@ To use a separate external validator with HTTP Basic auth, omit `zebra.enabled`,
 runs `zinder snapshot bootstrap-from-snapshot` in a restricted UID 10001 init container using
 either `availabilityUrl` (with optional `minRevision`) or `source`, plus `publicKeys`. Disable
 `zinder.initSnapshot.enabled` and upgrade after initial bootstrap completes: the
-`v1.0.0-beta.3` image is distroless (no shell), and `bootstrap-from-snapshot` refuses
+`v1.0.0-beta.4` image is distroless (no shell), and `bootstrap-from-snapshot` refuses
 non-empty canonical stores, so leaving it enabled causes future pod restarts or evictions to
 fail in the init container.
 
@@ -390,7 +390,7 @@ Turnkey Zinder examples:
 
 | Example | Purpose |
 |---|---|
-| [`examples/zinder-zebra.yaml`](../../examples/zinder-zebra.yaml) | Separate Zebra 8.0.1 and Zinder v1.0.0-beta.3 StatefulSets using HTTP Basic auth and indexer gRPC |
+| [`examples/zinder-zebra.yaml`](../../examples/zinder-zebra.yaml) | Separate Zebra 8.0.1 and Zinder v1.0.0-beta.4 StatefulSets using HTTP Basic auth and indexer gRPC |
 | [`examples/gke-autopilot-zinder.yaml`](../../examples/gke-autopilot-zinder.yaml) | GKE Autopilot separate StatefulSets using HTTP Basic auth, `zcash-hyperdisk-sync`, and Envoy Gateway gRPC routes |
 | [`examples/zinder-standalone.yaml`](../../examples/zinder-standalone.yaml) | Standalone Zinder connecting to an existing validator node using HTTP Basic auth |
 
