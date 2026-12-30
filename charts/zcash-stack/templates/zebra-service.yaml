@@ -1,4 +1,5 @@
 {{- if .Values.zebra.enabled }}
+{{- $indexerPort := include "zcash-stack.zebraIndexerGrpcPort" . }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -17,4 +18,10 @@ spec:
       targetPort: {{ if .Values.zebra.testnet }}18232{{ else }}8232{{ end }}
       protocol: TCP
       name: rpc
+{{- if $indexerPort }}
+    - port: {{ $indexerPort }}
+      targetPort: {{ $indexerPort }}
+      protocol: TCP
+      name: indexer-grpc
+{{- end }}
 {{- end }}

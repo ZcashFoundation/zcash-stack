@@ -268,49 +268,133 @@ chart creates one. Store Secret values without trailing newlines (`printf '%s'`)
 trailing CR/LF from `rpc_password_file`, while env-based clients such as Zinder and lightwalletd
 send the exact Secret bytes. The chart mounts the password file read-only and sets `ZEBRA_RPC__RPC_PASSWORD_FILE`.
 Do not set `ZEBRA_RPC__RPC_PASSWORD`; Zebra rejects that variable. Static auth and
-`zebra.rpc.enableCookieAuth` cannot both be true. A paired Zinder only shares the cookie file,
-so with static auth set `zinder.node.rpcUrl` and the chart gives that Zinder basic auth from
-the same Secret.
+`zebra.rpc.enableCookieAuth` cannot both be true. Use static HTTP Basic auth
+(`zebra.rpc.staticAuth.enabled: true` and `rpc.credentials`) for Zinder with Zebra.
 
 ### Zinder
 
-Set `zinder.enabled: true` to use the released unified image. The default
-`singlePodStatefulSet` mode runs Zinder's Explorer profile, which serves the wallet
-compatibility and query gRPC APIs, Explorer gRPC, and Cipherscan HTTP. The Service also
-exposes the in-cluster operations port (9108).
+Set `zinder.enabled: true` to run Zinder `v1.0.0-beta.3` (pinned by digest). Upgrading from
+Zinder `0.x` to `1.0` requires building a fresh store. The default preset is now `wallet`,
+so deployments needing Explorer or Cipherscan ports (`9068` and `9070`) should set
+`zinder.preset: explorer`. The chart emits only the listener environment variables, Service
+ports, and Gateway API routes active for the selected mode and preset:
 
-To use a chart-managed Zebra with cookie authentication, enable both workloads and set
-`zebra.rpc.enableCookieAuth: true`. With `zinder.node.rpcUrl` empty, the chart runs Zinder
-in the Zebra StatefulSet. The containers share `/var/run/auth/.cookie` under UID 10001
-and have separate claims. The pod uses Zebra's scheduling settings, and both claims share the same retention
-policy. This mode supports one replica, so a paired Zinder needs `zebra.replicas: 1`:
-each replica would keep its own store, and a cursor issued by one is rejected by another. Adding the Zinder claim changes the
-immutable claim template, so plan a StatefulSet recreation or a fresh release before
-enabling pairing on an existing deployment. Other clients of an authenticated Zebra
-need their own access to its rotating cookie.
+| `zinder.mode` | `zinder.preset` | Exposed ports |
+|---|---|---|
+| `singlePodStatefulSet` | `light-wallet` | `compat-grpc` (9067), `ops` (9108) |
+| `singlePodStatefulSet` | `wallet` | `compat-grpc` (9067), `query-grpc` (9102), `ops` (9108) |
+| `singlePodStatefulSet` | `explorer` | `compat-grpc` (9067), `query-grpc` (9102), `explorer-grpc` (9068), `cipherscan-http` (9070), `ops` (9108) |
+| `readersDeployment` | `light-wallet`, `wallet` | `compat-grpc` (9067), `query-grpc` (9102), `ops` (9108) |
+| `readersDeployment` | `explorer` | `explorer-grpc` (9068), `ops` (9108) |
 
-To use a separate validator, set `zinder.node.rpcUrl`. If that validator uses cookie
-auth, also set `zinder.node.cookieSecret.name` and maintain the current cookie in its
-`.cookie` key (or override `zinder.node.cookieSecret.key`). Zebra's cookie changes on
-restart.
-
-`readersDeployment` runs stateless PostgreSQL readers. Supply a PostgreSQL-capable Zinder
-image with `zinder.image.tag` or `zinder.image.repository`, an already-running writer,
-and a Secret holding the reader DSN.
+The recommended way to run Zebra and Zinder together is separate StatefulSets with HTTP
+Basic authentication (`zebra.rpc.staticAuth.enabled: true` and `rpc.credentials`). Point
+`rpc.credentials.existingSecret` at a pre-created Secret holding `rpc-user` and `rpc-password`
+keys without trailing newlines, or set both `rpc.credentials.rpcUser` and
+`rpc.credentials.rpcPassword` so the chart creates the Secret. Set `zinder.node.rpcUrl` to
+`http://zebra:8232` (or `http://<zebra.name>:18232` on Testnet). To enable Zebra indexer gRPC
+streaming, set `zebra.rpc.indexerListenAddr: "0.0.0.0:8155"` and
+`zinder.node.indexerGrpcUrl: http://zebra:8155`; the chart adds the `indexer-grpc` port to
+the `zebra` Service automatically whenever `indexerListenAddr` binds off loopback. Keep
+`zebra.service.type: ClusterIP` when exposing `indexer-grpc` off loopback so a `LoadBalancer`
+Service does not publish Zebra's indexer gRPC port externally. Separate
+StatefulSets also let you scale and restart Zebra and Zinder independently, and support
+`zinder.initSnapshot`.
 
 ```yaml
+rpc:
+  credentials:
+    existingSecret: zcash-rpc-credentials
+
+zebra:
+  enabled: true
+  replicas: 1
+  rpc:
+    staticAuth:
+      enabled: true
+    indexerListenAddr: "0.0.0.0:8155"
+
+zinder:
+  enabled: true
+  mode: singlePodStatefulSet
+  preset: wallet
+  node:
+    rpcUrl: http://zebra:8232
+    indexerGrpcUrl: http://zebra:8155
+```
+
+To use a separate external validator with HTTP Basic auth, omit `zebra.enabled`, set
+`zinder.node.rpcUrl`, and configure `rpc.credentials` the same way. For a standalone
+`singlePodStatefulSet` deployment with an empty data volume, `zinder.initSnapshot.enabled: true`
+runs `zinder snapshot bootstrap-from-snapshot` in a restricted UID 10001 init container using
+either `availabilityUrl` (with optional `minRevision`) or `source`, plus `publicKeys`. Disable
+`zinder.initSnapshot.enabled` and upgrade after initial bootstrap completes: the
+`v1.0.0-beta.3` image is distroless (no shell), and `bootstrap-from-snapshot` refuses
+non-empty canonical stores, so leaving it enabled causes future pod restarts or evictions to
+fail in the init container.
+
+`readersDeployment` runs stateless PostgreSQL readers with `serve --readers-only --preset <preset>`
+and `ZINDER_STORAGE__ENGINE=postgres`. Supply an already-running writer, a Secret holding
+the read-only DSN (`zinder.postgres.existingSecret` and `zinder.postgres.existingSecretKey`),
+and a settled-segment store (`zinder.segmentStore.backend`: `s3` or `http`; local `fs` is
+rejected because the container runs with `readOnlyRootFilesystem: true` and no shared
+segment volume). `wallet` and `light-wallet` readers also require `zinder.node.rpcUrl`;
+when `rpc.credentials` is configured, the chart wires HTTP Basic auth to the reader pods too.
+Only `explorer` readers can omit `zinder.node.rpcUrl`.
+
+```yaml
+rpc:
+  credentials:
+    existingSecret: zcash-rpc-credentials
+
 zinder:
   enabled: true
   mode: readersDeployment
+  preset: wallet
   replicas: 2
-  image:
-    tag: REPLACE_WITH_POSTGRES_CAPABLE_TAG
+  node:
+    rpcUrl: http://zebra:8232
   postgres:
     existingSecret: zinder-postgres
     existingSecretKey: url
+  segmentStore:
+    backend: s3
+    endpoint: https://r2.example.com
+    bucket: zinder-segments
+    existingSecret: zinder-s3
 ```
 
-The upstream v0.28.0 image does not implement this topology. See the
+For an external cookie-only validator such as Zakura, set `zinder.node.rpcUrl` and
+`zinder.node.cookieSecret.name`, keeping the current cookie in its `.cookie` key (or override
+`zinder.node.cookieSecret.key`). For Zebra, use HTTP Basic authentication
+(`zebra.rpc.staticAuth.enabled: true` with `rpc.credentials`, such as `zcash-rpc-credentials`)
+instead of cookie authentication.
+
+For TLS on chart deployments, use the chart's Envoy Gateway API route (`gatewayApi.grpc.zinder`)
+or an L7 load balancer: this chart exposes no values for Zinder TLS environment variables or
+certificate mounts and renders a `ClusterIP` Service on port `9067` with
+`appProtocol: kubernetes.io/h2c`. The chart's Gateway route sets no load-balancing policy, so
+for multi-replica `readersDeployment` deployments, operators must add connection affinity via
+source-address hashing (for example, Envoy `ring_hash`) or connection-level L4 balancing so
+wallet connections stay on one reader; per-client fairness behind a proxy also requires
+`ZINDER_LIGHTWALLETD__TRUST_PROXY_CLIENT_ADDRESS=true` (also not exposed by the chart) with a
+proxy that overwrites `x-zinder-client-address`. Direct Zinder TLS
+(`ZINDER_LIGHTWALLETD__TLS__CERT_PATH` or `ZINDER_LIGHTWALLETD__TLS__CERT_PEM`, and
+`ZINDER_LIGHTWALLETD__TLS__KEY_PATH` or `ZINDER_LIGHTWALLETD__TLS__KEY_PEM`, forwarding port
+`443 -> 9067`) avoids an HTTP/2 proxy hop and gives per-connection fairness for a single-host
+deployment outside this chart (VM or Docker Compose) or via a post-render patch with a
+user-managed `443 -> 9067` Service. Separately from TLS, `ZINDER_LIGHTWALLETD__PUBLIC_STATUS=true`
+optionally exposes `GET /status` on the gRPC listener.
+
+Turnkey Zinder examples:
+
+| Example | Purpose |
+|---|---|
+| [`examples/zinder-zebra.yaml`](../../examples/zinder-zebra.yaml) | Separate Zebra 8.0.1 and Zinder v1.0.0-beta.3 StatefulSets using HTTP Basic auth and indexer gRPC |
+| [`examples/gke-autopilot-zinder.yaml`](../../examples/gke-autopilot-zinder.yaml) | GKE Autopilot separate StatefulSets using HTTP Basic auth, `zcash-hyperdisk-sync`, and Envoy Gateway gRPC routes |
+| [`examples/zinder-standalone.yaml`](../../examples/zinder-standalone.yaml) | Standalone Zinder connecting to an existing validator node using HTTP Basic auth |
+
+See the
 [Zinder storage and deployment ADR](https://github.com/ZcashFoundation/zinder/blob/main/docs/adrs/0004-storage-and-deployment-topologies.md)
 for runtime availability and the validator RPC dependencies of node-backed methods.
 

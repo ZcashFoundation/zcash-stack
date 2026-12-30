@@ -10,9 +10,18 @@
   (dict "key" "explorer" "service" .Values.explorer "port" .Values.explorer.service.port "suffix" "http")
   (dict "key" "webzjs" "service" .Values.webzjs "port" .Values.webzjs.service.port "suffix" "http")
   (dict "key" "zinder" "service" .Values.zinder "port" 9070 "suffix" "cipherscan-http") }}
+{{- $zinderExposedPorts := list }}
+{{- if .Values.zinder.enabled }}
+{{- range (include "zcash-stack.zinderPorts" . | fromYamlArray) }}
+{{- $zinderExposedPorts = append $zinderExposedPorts (int .port) }}
+{{- end }}
+{{- end }}
 {{- range $route := $grpcRoutes }}
 {{- $cfg := index $gateway.grpc $route.key }}
 {{- if and $cfg.enabled $route.service.enabled }}
+{{- if and (hasPrefix "zinder" $route.key) (not (has (int $route.port) $zinderExposedPorts)) }}
+{{- fail (printf "gatewayApi.grpc.%s requires port %d, which is not exposed by zinder.mode=%s and zinder.preset=%s" $route.key (int $route.port) $.Values.zinder.mode ($.Values.zinder.preset | default "wallet")) }}
+{{- end }}
 {{- $parents := $cfg.parentRefs | default $gateway.parentRefs }}
 {{- if not $parents }}
 {{- fail (printf "gatewayApi.parentRefs or gatewayApi.grpc.%s.parentRefs is required" $route.key) }}
@@ -56,6 +65,9 @@ spec:
 {{- range $route := $httpRoutes }}
 {{- $cfg := index $gateway.http $route.key }}
 {{- if and $cfg.enabled $route.service.enabled }}
+{{- if and (eq $route.key "zinder") (not (has (int $route.port) $zinderExposedPorts)) }}
+{{- fail (printf "gatewayApi.http.%s requires port %d, which is not exposed by zinder.mode=%s and zinder.preset=%s" $route.key (int $route.port) $.Values.zinder.mode ($.Values.zinder.preset | default "wallet")) }}
+{{- end }}
 {{- $parents := $cfg.parentRefs | default $gateway.parentRefs }}
 {{- if not $parents }}
 {{- fail (printf "gatewayApi.parentRefs or gatewayApi.http.%s.parentRefs is required" $route.key) }}
